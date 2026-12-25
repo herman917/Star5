@@ -4,7 +4,7 @@
 
 export const CONFIG = {
   GAS_API_URL: 'https://script.google.com/macros/s/AKfycbxmPgvj3720yiU4EETAwx43lKbpKGX0m8OOTxColUjRmtq0szHP4FUbb8e85JuRDI_a/exec',
-  LIFF_ID: '',
+  LIFF_ID: '2013420761-SQKqlm1l',
   SPREADSHEET_ID: '1Cs6A2KzhsqGpTkfCUYdCfA4o-4KHSmSOO9LQToKgIlM',
   DEFAULT_FACEBOOK_URL: 'https://www.facebook.com/'
 }

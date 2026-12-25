@@ -192,8 +192,14 @@ async function boot() {
   render()
   try {
     state.trafficSource = captureTrafficSource()
-    const liffRes = await initLiffIfConfigured()
-    state.accessToken = liffRes.accessToken || ''
+    try {
+      const liffRes = await initLiffIfConfigured()
+      state.accessToken = liffRes.accessToken || ''
+    } catch (liffErr) {
+      console.warn('LIFF 初始化失敗：', liffErr)
+      state.accessToken = ''
+      showToast(`LINE 登入初始化失敗：${liffErr.message || liffErr}`, true)
+    }
     await refreshAllData()
   } catch (err) {
     showToast(err.message || '初始化失敗', true)
