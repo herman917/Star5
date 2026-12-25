@@ -1,5 +1,6 @@
 import './styles.css'
 import { isLiveMode, isLiffConfigured } from './config.js'
+import { INITIAL_MOCK_DATA } from './mockData.js'
 import {
   PLANS,
   ADDONS,
@@ -38,6 +39,8 @@ import {
 
 const state = {
   loading: true,
+  loadingText: '正在載入「晶X5 預約到點鍍膜」資料…',
+  fatalError: '',
   activeTab: 'book', // 'book' | 'history' | 'profile' | 'messages' | 'admin'
   adminSubTab: 'bookings', // 'bookings' | 'messages' | 'options'
   adminStatusFilter: '全部',
@@ -187,23 +190,77 @@ function syncAdminOptionDraft() {
   state.adminSheetDraftRows = rows.map((r) => [...r])
 }
 
+async function loadMemberInBackground() {
+  if (isLiveMode() && !state.accessToken) {
+    state.me = null
+    state.adminData = null
+    return
+  }
+  try {
+    state.me = await apiGetMe(state.accessToken)
+    if (state.me && state.me.isAdmin) {
+      state.adminData = await apiAdminGetAll(state.accessToken)
+      syncAdminOptionDraft()
+    } else {
+      state.adminData = null
+      if (state.activeTab === 'admin') state.activeTab = 'book'
+    }
+    hydrateBookingDefaults()
+    render()
+  } catch (err) {
+    console.warn('會員資料載入失敗：', err)
+    state.accessToken = ''
+    state.me = null
+    state.adminData = null
+    showToast(`會員登入驗證失敗：${err.message || err}`, true)
+  }
+}
+
 async function boot() {
   state.loading = true
+  state.fatalError = ''
+  state.loadingText = '正在載入「晶X5 預約到點鍍膜」資料…'
   render()
   try {
     state.trafficSource = captureTrafficSource()
-    try {
-      const liffRes = await initLiffIfConfigured()
-      state.accessToken = liffRes.accessToken || ''
-    } catch (liffErr) {
-      console.warn('LIFF 初始化失敗：', liffErr)
-      state.accessToken = ''
-      showToast(`LINE 登入初始化失敗：${liffErr.message || liffErr}`, true)
+    const [liffSettled, bootSettled] = await Promise.allSettled([
+      initLiffIfConfigured(),
+      apiBootstrap()
+    ])
+
+    if (bootSettled.status === 'fulfilled' && bootSettled.value) {
+      state.bootstrap = bootSettled.value
+    } else {
+      console.warn('Bootstrap 失敗，暫用預設價目：', bootSettled.reason)
+      state.bootstrap = JSON.parse(JSON.stringify(INITIAL_MOCK_DATA))
+      state.toast = {
+        text: `試算表連線較慢，暫顯示預設資料（${(bootSettled.reason && bootSettled.reason.message) || '連線失敗'}）`,
+        isError: true
+      }
     }
-    await refreshAllData()
+
+    initMetaPixel(state.bootstrap.publicSettings.metaPixelId)
+
+    if (liffSettled.status === 'fulfilled') {
+      state.accessToken = liffSettled.value.accessToken || ''
+    } else {
+      console.warn('LIFF 初始化失敗：', liffSettled.reason)
+      state.accessToken = ''
+      state.toast = {
+        text: `LINE 登入初始化失敗：${(liffSettled.reason && liffSettled.reason.message) || '請改由 LINE 開啟'}`,
+        isError: true
+      }
+    }
+
+    hydrateBookingDefaults()
+    state.loading = false
+    render()
+
+    if (!isLiveMode() || state.accessToken) {
+      loadMemberInBackground()
+    }
   } catch (err) {
-    showToast(err.message || '初始化失敗', true)
-  } finally {
+    state.fatalError = err.message || '初始化失敗'
     state.loading = false
     render()
   }
@@ -846,7 +903,20 @@ function renderBottomNav() {
 function render() {
   const app = document.getElementById('app')
   if (state.loading) {
-    app.innerHTML = `<div class="loading-box">正在載入「晶X5 預約到點鍍膜」資料…</div>`
+    app.innerHTML = `<div class="loading-box">${esc(state.loadingText)}</div>`
+    return
+  }
+
+  if (!state.bootstrap) {
+    app.innerHTML = `
+      <main class="app-shell">
+        <section class="card" style="text-align:center;padding:28px 16px;">
+          <h3 style="margin-bottom:8px;color:var(--danger);">資料載入失敗</h3>
+          <p class="helper-text" style="margin-bottom:16px;">${esc(state.fatalError || '請檢查網路連線後重試')}</p>
+          <button type="button" class="btn btn-primary" onclick="location.reload()">重新載入</button>
+        </section>
+      </main>
+    `
     return
   }
 

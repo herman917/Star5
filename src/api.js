@@ -136,13 +136,50 @@ function buildBootstrapFromDemo(state) {
   }
 }
 
-async function callGasPost(payload) {
-  const res = await fetch(CONFIG.GAS_API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload)
+function withTimeout(promise, ms, label) {
+  let timer = null
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}逾時（超過 ${Math.round(ms / 1000)} 秒）`)), ms)
   })
-  const json = await res.json()
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+async function fetchJsonWithTimeout(url, options = {}, ms = 15000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal })
+    const text = await res.text()
+    let json = null
+    try {
+      json = JSON.parse(text)
+    } catch {
+      throw new Error(`伺服器回應格式異常（HTTP ${res.status}）`)
+    }
+    if (!res.ok) {
+      throw new Error(json.error || `連線失敗（HTTP ${res.status}）`)
+    }
+    return json
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(`連線逾時（超過 ${Math.round(ms / 1000)} 秒），請再試一次`)
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function callGasPost(payload) {
+  const json = await fetchJsonWithTimeout(
+    CONFIG.GAS_API_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    },
+    15000
+  )
   if (!json.ok) {
     throw new Error(json.error || '伺服器處理失敗')
   }
@@ -153,13 +190,13 @@ export async function initLiffIfConfigured() {
   if (!isLiffConfigured() || !window.liff) {
     return { ready: false, loggedIn: false, accessToken: '', inClient: false }
   }
-  await window.liff.init({ liffId: CONFIG.LIFF_ID })
+  await withTimeout(window.liff.init({ liffId: CONFIG.LIFF_ID }), 6000, 'LINE 初始化')
   const loggedIn = window.liff.isLoggedIn()
   return {
     ready: true,
     loggedIn,
     inClient: window.liff.isInClient(),
-    accessToken: loggedIn ? window.liff.getAccessToken() : ''
+    accessToken: loggedIn ? (window.liff.getAccessToken() || '') : ''
   }
 }
 
@@ -167,7 +204,7 @@ export function triggerLineLogin() {
   if (isLiffConfigured() && window.liff) {
     const liffUrl = `https://liff.line.me/${CONFIG.LIFF_ID}`
     if (!window.liff.isLoggedIn()) {
-      window.liff.login({ redirectUri: window.location.href })
+      window.liff.login()
     } else {
       window.location.href = liffUrl
     }
@@ -203,8 +240,7 @@ export async function apiBootstrap() {
   if (!isLiveMode()) {
     return buildBootstrapFromDemo(loadDemoState())
   }
-  const res = await fetch(`${CONFIG.GAS_API_URL}?action=bootstrap`, { method: 'GET' })
-  const json = await res.json()
+  const json = await fetchJsonWithTimeout(`${CONFIG.GAS_API_URL}?action=bootstrap`, { method: 'GET' }, 15000)
   if (!json.ok) throw new Error(json.error || '無法載入價目與地點資料')
   if (Array.isArray(json.data.districts)) {
     json.data.districts = json.data.districts.filter(
