@@ -9,5 +9,10 @@ export const CONFIG = {
   DEFAULT_FACEBOOK_URL: 'https://www.facebook.com/'
 }
 
+export const APP_META = {
+  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.0',
+  updatedAt: typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 'local'
+}
+
 export const isLiveMode = () => Boolean(CONFIG.GAS_API_URL && CONFIG.GAS_API_URL.trim())
 export const isLiffConfigured = () => Boolean(CONFIG.LIFF_ID && CONFIG.LIFF_ID.trim())

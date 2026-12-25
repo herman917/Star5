@@ -1,5 +1,5 @@
 import './styles.css'
-import { isLiveMode, isLiffConfigured } from './config.js'
+import { isLiveMode, isLiffConfigured, APP_META } from './config.js'
 import { INITIAL_MOCK_DATA } from './mockData.js'
 import {
   PLANS,
@@ -1091,6 +1091,52 @@ function renderAdminOptionsSubTab() {
   `
 }
 
+function renderAdminAboutSubTab() {
+  const roles = [
+    {
+      title: '👀 訪客（未登入）',
+      desc: '免登入瀏覽車型價目表與即時試算、查看可預約洗車場與空檔、檢視經營者評價統計及 Facebook 施工實績；送出預約時會引導以 LINE 登入並保留已選內容。'
+    },
+    {
+      title: '👤 註冊 LINE 的使用者（會員）',
+      desc: '線上預約洗車（送出即自動建立會員與車輛紀錄）、維護個人縣市區與洗車偏好、管理多台愛車、查看預約狀態與負責經營者、取消待確認訂單、完工後評分評論（服務態度／施工品質）及傳訊留言。'
+    },
+    {
+      title: '🛠️ 經營者（OPERATOR_LINE_IDS）',
+      desc: '除具備會員功能外，解鎖「接單」工作台：查看所有待接單預約並確認接單（唯一可接單角色）、更新自己接下訂單的施工狀態（已確認→施作中→已完成／已取消）與服務紀錄，並回覆會員留言。'
+    },
+    {
+      title: '👑 管理者（ADMIN_LINE_IDS）',
+      desc: '解鎖「管理」後台：編輯 5 張選項與系統設定工作表（含指派管理者與經營者）、唯讀監控全部訂單進度與經營者評價排行、回覆會員留言及查看本系統說明（嚴格不可接單）。'
+    }
+  ]
+
+  return `
+    <div class="list-item" style="border-color:rgba(212,175,55,0.45);">
+      <div class="list-item-head" style="margin-bottom:4px;">
+        <strong>系統版本資訊</strong>
+        <span class="badge">v${esc(APP_META.version)}</span>
+      </div>
+      <div class="list-meta">
+        <div>版本編號：<strong>v${esc(APP_META.version)}</strong></div>
+        <div>最後更新時間：<strong>${esc(APP_META.updatedAt)}（台灣時間 UTC+8）</strong></div>
+      </div>
+    </div>
+
+    <h4 style="color:var(--gold-light);margin:14px 0 8px;">四種角色功能說明</h4>
+    ${roles
+      .map(
+        (r) => `
+        <div class="list-item">
+          <div style="font-weight:700;color:#fff;margin-bottom:4px;">${esc(r.title)}</div>
+          <div class="helper-text" style="color:var(--text-muted);line-height:1.55;">${esc(r.desc)}</div>
+        </div>
+      `
+      )
+      .join('')}
+  `
+}
+
 function renderAdminTab() {
   if (!state.me || !state.me.isAdmin) {
     return `<section class="card"><div class="empty-state">您目前不是指定管理者。</div></section>`
@@ -1109,12 +1155,15 @@ function renderAdminTab() {
         <button type="button" class="chip-btn ${state.adminSubTab === 'options' ? 'active' : ''}" data-admin-subtab="options">編輯選項工作表</button>
         <button type="button" class="chip-btn ${state.adminSubTab === 'monitor' ? 'active' : ''}" data-admin-subtab="monitor">訂單與評價監控</button>
         <button type="button" class="chip-btn ${state.adminSubTab === 'messages' ? 'active' : ''}" data-admin-subtab="messages">會員留言${unreadCount ? ` (${unreadCount})` : ''}</button>
+        <button type="button" class="chip-btn ${state.adminSubTab === 'about' ? 'active' : ''}" data-admin-subtab="about">系統說明</button>
       </div>
       ${state.adminSubTab === 'options'
         ? renderAdminOptionsSubTab()
         : state.adminSubTab === 'monitor'
           ? renderAdminMonitorSubTab()
-          : renderMessagesInbox(messages, 'adminReplyTarget', 'adminReplyInput', 'adminReplyForm', 'adminReplyContent', 'data-admin-msg-target')}
+          : state.adminSubTab === 'about'
+            ? renderAdminAboutSubTab()
+            : renderMessagesInbox(messages, 'adminReplyTarget', 'adminReplyInput', 'adminReplyForm', 'adminReplyContent', 'data-admin-msg-target')}
     </section>
   `
 }
