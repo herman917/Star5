@@ -63,6 +63,7 @@ const state = {
   adminData: null,
   trafficSource: 'direct',
   toast: null,
+  busyText: '',
   submitting: false,
   pixelLoaded: false,
   districtFilter: '全部',
@@ -104,6 +105,32 @@ function showToast(text, isError = false) {
     state.toast = null
     render()
   }, 3200)
+}
+
+async function runAction(subLabel, task) {
+  if (state.busyText) return
+  state.busyText = subLabel || '正在與伺服器同步…'
+  render()
+  try {
+    await task()
+  } catch (err) {
+    showToast(err.message || '操作失敗，請再試一次', true)
+  } finally {
+    state.busyText = ''
+    render()
+  }
+}
+
+function renderBusyOverlay() {
+  return `
+    <div class="busy-overlay" role="status" aria-live="polite" aria-busy="true">
+      <div class="busy-card">
+        <div class="spinner"></div>
+        <div class="busy-title">系統處理中，請稍候…</div>
+        <div class="busy-sub">${esc(state.busyText)}</div>
+      </div>
+    </div>
+  `
 }
 
 function tomorrowString() {
@@ -1237,6 +1264,7 @@ function render() {
       ${content}
     </main>
     ${renderBottomNav()}
+    ${state.busyText ? renderBusyOverlay() : ''}
     ${state.toast ? `<div class="toast ${state.toast.isError ? 'error' : ''}">${esc(state.toast.text)}</div>` : ''}
   `
   bindEvents()
@@ -1272,7 +1300,10 @@ function bindEvents() {
   if (loginBtn) {
     loginBtn.addEventListener('click', () => {
       saveBookingDraft(state.bookingForm)
+      state.busyText = '正在前往 LINE 登入…'
+      render()
       if (!triggerLineLogin()) {
+        state.busyText = ''
         showToast('尚未設定 LINE LIFF_ID，請先建立 LIFF 並貼上 LIFF ID', true)
       }
     })
@@ -1280,7 +1311,10 @@ function bindEvents() {
   const loginCardBtn = document.getElementById('loginCardBtn')
   if (loginCardBtn) {
     loginCardBtn.addEventListener('click', () => {
+      state.busyText = '正在前往 LINE 登入…'
+      render()
       if (!triggerLineLogin()) {
+        state.busyText = ''
         showToast('尚未設定 LINE LIFF_ID，請先建立 LIFF 並貼上 LIFF ID', true)
       }
     })
@@ -1373,22 +1407,21 @@ function bindEvents() {
         return
       }
       state.submitting = true
-      render()
       try {
-        const res = await apiCreateBooking(state.accessToken, {
-          ...state.bookingForm,
-          source: state.trafficSource
+        await runAction('正在建立預約與同步會員資料…', async () => {
+          const res = await apiCreateBooking(state.accessToken, {
+            ...state.bookingForm,
+            source: state.trafficSource
+          })
+          clearBookingDraft()
+          trackPixelSchedule(res.booking.amount)
+          await sendLineChatSummary(
+            `✅ 我已完成預約\n單號：${res.booking.id}\n時間：${res.booking.date} ${res.booking.slot}\n地點：${res.booking.location}\n車輛：${res.booking.plate}（${res.booking.carType}）\n方案：${res.booking.plan}\n預估金額：$${res.booking.amount}`
+          )
+          await refreshAllData()
+          state.activeTab = 'history'
+          showToast('預約成功！等待經營者接單確認')
         })
-        clearBookingDraft()
-        trackPixelSchedule(res.booking.amount)
-        await sendLineChatSummary(
-          `✅ 我已完成預約\n單號：${res.booking.id}\n時間：${res.booking.date} ${res.booking.slot}\n地點：${res.booking.location}\n車輛：${res.booking.plate}（${res.booking.carType}）\n方案：${res.booking.plan}\n預估金額：$${res.booking.amount}`
-        )
-        await refreshAllData()
-        state.activeTab = 'history'
-        showToast('預約成功！等待經營者接單確認')
-      } catch (err) {
-        showToast(err.message || '預約失敗', true)
       } finally {
         state.submitting = false
         render()
@@ -1400,13 +1433,11 @@ function bindEvents() {
   document.querySelectorAll('[data-cancel-booking]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('確定要取消這筆預約嗎？')) return
-      try {
+      await runAction('正在取消預約…', async () => {
         await apiCancelMyBooking(state.accessToken, btn.dataset.cancelBooking)
         await refreshAllData()
         showToast('已取消預約')
-      } catch (err) {
-        showToast(err.message || '取消失敗', true)
-      }
+      })
     })
   })
 
@@ -1441,7 +1472,7 @@ function bindEvents() {
         showToast(errs[0], true)
         return
       }
-      try {
+      await runAction('正在送出服務評價…', async () => {
         await apiSubmitReview(state.accessToken, {
           bookingId: id,
           ratingAttitude: draft.ratingAttitude,
@@ -1451,9 +1482,7 @@ function bindEvents() {
         delete state.reviewDrafts[id]
         await refreshAllData()
         showToast('感謝您的評價！統計已即時更新')
-      } catch (err) {
-        showToast(err.message || '送出評價失敗', true)
-      }
+      })
     })
   })
 
@@ -1473,47 +1502,44 @@ function bindEvents() {
   if (profileForm) {
     profileForm.addEventListener('submit', async (e) => {
       e.preventDefault()
-      try {
-        await apiSaveProfile(state.accessToken, {
-          name: document.getElementById('pfName').value,
-          phone: document.getElementById('pfPhone').value,
-          district: document.getElementById('pfDistrict').value,
-          note: document.getElementById('pfNote').value
-        })
+      const payload = {
+        name: document.getElementById('pfName').value,
+        phone: document.getElementById('pfPhone').value,
+        district: document.getElementById('pfDistrict').value,
+        note: document.getElementById('pfNote').value
+      }
+      await runAction('正在儲存會員資料…', async () => {
+        await apiSaveProfile(state.accessToken, payload)
         await refreshAllData()
         showToast('會員資料已儲存')
-      } catch (err) {
-        showToast(err.message || '儲存失敗', true)
-      }
+      })
     })
   }
   const addVehicleForm = document.getElementById('addVehicleForm')
   if (addVehicleForm) {
     addVehicleForm.addEventListener('submit', async (e) => {
       e.preventDefault()
-      try {
-        await apiAddVehicle(state.accessToken, {
-          plate: document.getElementById('vfPlate').value,
-          carType: document.getElementById('vfCarType').value,
-          note: document.getElementById('vfNote').value
-        })
+      const payload = {
+        plate: document.getElementById('vfPlate').value,
+        carType: document.getElementById('vfCarType').value,
+        note: document.getElementById('vfNote').value
+      }
+      await runAction('正在新增愛車資料…', async () => {
+        await apiAddVehicle(state.accessToken, payload)
         state.vehicleForm = { plate: '', carType: '', note: '' }
         await refreshAllData()
         showToast('已新增愛車')
-      } catch (err) {
-        showToast(err.message || '新增失敗', true)
-      }
+      })
     })
   }
   document.querySelectorAll('[data-delete-vehicle]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      try {
-        await apiDeleteVehicle(state.accessToken, btn.dataset.deleteVehicle)
+      const id = btn.dataset.deleteVehicle
+      await runAction('正在刪除愛車資料…', async () => {
+        await apiDeleteVehicle(state.accessToken, id)
         await refreshAllData()
         showToast('已刪除車輛')
-      } catch (err) {
-        showToast(err.message || '刪除失敗', true)
-      }
+      })
     })
   })
 
@@ -1524,14 +1550,13 @@ function bindEvents() {
   if (messageForm) {
     messageForm.addEventListener('submit', async (e) => {
       e.preventDefault()
-      try {
-        await apiSendMessage(state.accessToken, state.messageInput)
+      const content = state.messageInput
+      await runAction('正在傳送訊息…', async () => {
+        await apiSendMessage(state.accessToken, content)
         state.messageInput = ''
         await refreshAllData()
         showToast('訊息已送出，將由經營者或管理員回覆')
-      } catch (err) {
-        showToast(err.message || '傳送失敗', true)
-      }
+      })
     })
   }
 
@@ -1545,35 +1570,32 @@ function bindEvents() {
   document.querySelectorAll('[data-accept-booking]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.acceptBooking
-      try {
+      await runAction('正在確認接單…', async () => {
         await apiOperatorAcceptBooking(state.accessToken, id)
         await refreshAllData()
         state.operatorSubTab = 'mine'
         showToast('接單成功！已移至「我的接單」並通知客戶顯示您的名字')
-      } catch (err) {
-        showToast(err.message || '接單失敗', true)
-      }
+      })
     })
   })
   document.querySelectorAll('[data-save-op-booking]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.saveOpBooking
       const card = btn.closest('[data-op-booking]')
-      try {
-        await apiOperatorUpdateBooking(state.accessToken, {
-          id,
-          status: card.querySelector('.op-status').value,
-          amount: card.querySelector('.op-amount').value,
-          date: card.querySelector('.op-date').value,
-          slot: card.querySelector('.op-slot').value,
-          location: card.querySelector('.op-location').value,
-          serviceNote: card.querySelector('.op-service-note').value
-        })
+      const payload = {
+        id,
+        status: card.querySelector('.op-status').value,
+        amount: card.querySelector('.op-amount').value,
+        date: card.querySelector('.op-date').value,
+        slot: card.querySelector('.op-slot').value,
+        location: card.querySelector('.op-location').value,
+        serviceNote: card.querySelector('.op-service-note').value
+      }
+      await runAction('正在儲存施工進度與服務紀錄…', async () => {
+        await apiOperatorUpdateBooking(state.accessToken, payload)
         await refreshAllData()
         showToast('已更新施工進度與服務紀錄')
-      } catch (err) {
-        showToast(err.message || '更新失敗', true)
-      }
+      })
     })
   })
   document.querySelectorAll('[data-op-msg-target]').forEach((btn) => {
@@ -1588,14 +1610,14 @@ function bindEvents() {
   if (opReplyForm) {
     opReplyForm.addEventListener('submit', async (e) => {
       e.preventDefault()
-      try {
-        await apiOperatorReplyMessage(state.accessToken, state.operatorReplyTarget, state.operatorReplyInput)
+      const target = state.operatorReplyTarget
+      const content = state.operatorReplyInput
+      await runAction('正在送出回覆…', async () => {
+        await apiOperatorReplyMessage(state.accessToken, target, content)
         state.operatorReplyInput = ''
         await refreshAllData()
         showToast('已回覆會員')
-      } catch (err) {
-        showToast(err.message || '回覆失敗', true)
-      }
+      })
     })
   }
 
@@ -1625,14 +1647,14 @@ function bindEvents() {
   if (adminReplyForm) {
     adminReplyForm.addEventListener('submit', async (e) => {
       e.preventDefault()
-      try {
-        await apiAdminReplyMessage(state.accessToken, state.adminReplyTarget, state.adminReplyInput)
+      const target = state.adminReplyTarget
+      const content = state.adminReplyInput
+      await runAction('正在送出回覆…', async () => {
+        await apiAdminReplyMessage(state.accessToken, target, content)
         state.adminReplyInput = ''
         await refreshAllData()
         showToast('已回覆會員')
-      } catch (err) {
-        showToast(err.message || '回覆失敗', true)
-      }
+      })
     })
   }
 
@@ -1669,18 +1691,14 @@ function bindEvents() {
   const saveOptSheetBtn = document.getElementById('saveOptSheetBtn')
   if (saveOptSheetBtn) {
     saveOptSheetBtn.addEventListener('click', async () => {
-      try {
-        const res = await apiAdminSaveOptionSheet(
-          state.accessToken,
-          state.adminSelectedSheet,
-          state.adminSheetDraftRows
-        )
+      const sheetName = state.adminSelectedSheet
+      const rows = state.adminSheetDraftRows
+      await runAction(`正在寫回「${sheetName}」…`, async () => {
+        const res = await apiAdminSaveOptionSheet(state.accessToken, sheetName, rows)
         if (res.bootstrap) state.bootstrap = res.bootstrap
         await refreshAllData()
-        showToast(`已儲存「${state.adminSelectedSheet}」至試算表`)
-      } catch (err) {
-        showToast(err.message || '儲存失敗', true)
-      }
+        showToast(`已儲存「${sheetName}」至試算表`)
+      })
     })
   }
 }
