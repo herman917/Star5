@@ -39,7 +39,9 @@ export const ADDONS = [
   }
 ]
 
-export const BOOKING_STATUSES = ['待確認', '已確認', '已完成', '已取消']
+export const BOOKING_STATUSES = ['待確認', '已確認', '施作中', '已完成', '已取消']
+
+export const OPERATOR_EDITABLE_STATUSES = ['已確認', '施作中', '已完成', '已取消']
 
 export const OPTION_SHEET_SCHEMAS = {
   '選項-縣市區': {
@@ -70,7 +72,7 @@ export const OPTION_SHEET_SCHEMAS = {
     label: '系統設定',
     hasHeader: true,
     columns: ['設定鍵', '設定值', '說明'],
-    hint: 'ADMIN_LINE_IDS 可填多組 LINE_ID（英文逗號分隔）；CLOSED_DATES 填 YYYY-MM-DD'
+    hint: 'ADMIN_LINE_IDS 設管理者（不可接單）；OPERATOR_LINE_IDS 設經營者（格式：LINE_ID:顯示名稱，多位用逗號分隔）'
   }
 }
 
@@ -144,4 +146,122 @@ export function validateBookingInput(input) {
   if (!String(input.phone || '').trim()) errors.push('請填寫聯絡電話')
   if (!String(input.plate || '').trim()) errors.push('請填寫車牌號碼')
   return errors
+}
+
+export function parseOperatorsConfig(raw = '') {
+  return String(raw || '')
+    .split(/[,，]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const idx = entry.indexOf(':')
+      if (idx === -1) return { lineId: entry, alias: '' }
+      return {
+        lineId: entry.slice(0, idx).trim(),
+        alias: entry.slice(idx + 1).trim()
+      }
+    })
+    .filter((item) => item.lineId)
+}
+
+export function maskCustomerName(name) {
+  const clean = String(name || '').trim()
+  if (!clean) return '匿名車主'
+  return `${clean.charAt(0)}**`
+}
+
+export function validateReviewInput(input = {}) {
+  const errors = []
+  const att = Number(input.ratingAttitude)
+  const qual = Number(input.ratingQuality)
+  if (!Number.isInteger(att) || att < 1 || att > 5) {
+    errors.push('請為「服務態度」選擇 1 到 5 顆星')
+  }
+  if (!Number.isInteger(qual) || qual < 1 || qual > 5) {
+    errors.push('請為「施工品質」選擇 1 到 5 顆星')
+  }
+  return errors
+}
+
+function round1(val) {
+  return Math.round(val * 10) / 10
+}
+
+export function computeOperatorStats(bookings = [], operatorList = []) {
+  const map = {}
+
+  for (const op of operatorList) {
+    if (!op.lineId) continue
+    map[op.lineId] = {
+      operatorId: op.lineId,
+      operatorName: op.alias || op.lineId.slice(0, 8),
+      acceptedCount: 0,
+      completedCount: 0,
+      reviewCount: 0,
+      sumAttitude: 0,
+      sumQuality: 0,
+      recentReviews: []
+    }
+  }
+
+  for (const b of bookings) {
+    if (!b.operatorId) continue
+    if (!map[b.operatorId]) {
+      map[b.operatorId] = {
+        operatorId: b.operatorId,
+        operatorName: b.operatorName || b.operatorId.slice(0, 8),
+        acceptedCount: 0,
+        completedCount: 0,
+        reviewCount: 0,
+        sumAttitude: 0,
+        sumQuality: 0,
+        recentReviews: []
+      }
+    }
+    const stat = map[b.operatorId]
+    if (b.operatorName) stat.operatorName = b.operatorName
+    if (b.status !== '已取消') stat.acceptedCount++
+    if (b.status === '已完成') stat.completedCount++
+
+    const att = Number(b.ratingAttitude)
+    const qual = Number(b.ratingQuality)
+    if (att >= 1 && qual >= 1) {
+      stat.reviewCount++
+      stat.sumAttitude += att
+      stat.sumQuality += qual
+      stat.recentReviews.push({
+        customer: maskCustomerName(b.name),
+        date: b.date || '',
+        carType: b.carType || '',
+        plan: b.plan || '',
+        ratingAttitude: att,
+        ratingQuality: qual,
+        comment: b.reviewComment || '',
+        reviewedAt: b.reviewedAt || ''
+      })
+    }
+  }
+
+  return Object.values(map)
+    .map((s) => {
+      const avgAttitude = s.reviewCount > 0 ? round1(s.sumAttitude / s.reviewCount) : 0
+      const avgQuality = s.reviewCount > 0 ? round1(s.sumQuality / s.reviewCount) : 0
+      const avgOverall = s.reviewCount > 0 ? round1((avgAttitude + avgQuality) / 2) : 0
+      s.recentReviews.sort((a, b) => String(b.reviewedAt).localeCompare(String(a.reviewedAt)))
+      return {
+        operatorId: s.operatorId,
+        operatorName: s.operatorName,
+        acceptedCount: s.acceptedCount,
+        completedCount: s.completedCount,
+        reviewCount: s.reviewCount,
+        avgAttitude,
+        avgQuality,
+        avgOverall,
+        recentReviews: s.recentReviews.slice(0, 10)
+      }
+    })
+    .sort((a, b) => {
+      if (b.avgOverall !== a.avgOverall) return b.avgOverall - a.avgOverall
+      return b.completedCount - a.completedCount
+    })
 }

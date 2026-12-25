@@ -1,13 +1,15 @@
 /**
- * 晶X5 預約到點鍍膜（Star5）Google Apps Script 後端 API
+ * 晶X5 預約到點鍍膜（Star5）Google Apps Script 後端 API（v2 三角色 + 評價系統）
  * 綁定試算表：1Cs6A2KzhsqGpTkfCUYdCfA4o-4KHSmSOO9LQToKgIlM
  *
- * 部署方式：
- * 1. 於試算表上方選單「擴充功能 → Apps Script」貼上此檔內容
- * 2. 點選「部署 → 新增部署作業 → 網頁應用程式」
- *    - 執行身分：我
- *    - 誰可以存取：所有人
- * 3. 將產生的 Web App URL（.../exec）填入前端 src/config.js 的 GAS_API_URL
+ * 角色說明：
+ * - 使用者（會員）：預約、查看紀錄、傳訊、完工後評分評論（服務態度＋施工品質）
+ * - 經營者（OPERATOR_LINE_IDS）：查看所有訂單、確認接單、更新施工進度與服務紀錄、回覆留言
+ * - 管理者（ADMIN_LINE_IDS）：編輯選項與系統設定、唯讀監控訂單與經營者評價、回覆留言（不可接單）
+ *
+ * 更新部署方式（不更換既有 /exec 網址）：
+ * 1. 於試算表上方選單「擴充功能 → Apps Script」覆蓋貼上此檔內容並存檔
+ * 2. 點「部署 → 管理部署作業 → 編輯（鉛筆圖示）→ 版本選『建立新版本』→ 部署」
  */
 
 const SPREADSHEET_ID = '1Cs6A2KzhsqGpTkfCUYdCfA4o-4KHSmSOO9LQToKgIlM'
@@ -43,7 +45,7 @@ const ADDON_LABELS = {
   helmet: '安全帽外殼烤漆面清潔+鍍膜'
 }
 
-const ACTIVE_BOOKING_STATUSES = ['待確認', '已確認', '已完成']
+const OPERATOR_EDITABLE_STATUSES = ['已確認', '施作中', '已完成', '已取消']
 
 function jsonOut(payload) {
   return ContentService
@@ -101,6 +103,18 @@ function toNumber(value) {
   return Number.isFinite(num) ? num : 0
 }
 
+function preservePhoneText(phone) {
+  const clean = String(phone || '').trim()
+  if (clean && /^0/.test(clean)) return "'" + clean
+  return clean
+}
+
+function maskCustomerName(name) {
+  const clean = String(name || '').trim()
+  if (!clean) return '匿名車主'
+  return clean.charAt(0) + '**'
+}
+
 function getSettingsMap() {
   const rows = readTableObjects(SHEETS.SETTINGS)
   const map = {}
@@ -113,9 +127,148 @@ function getSettingsMap() {
 
 function getAdminIds(settings) {
   return String(settings.ADMIN_LINE_IDS || '')
-    .split(',')
+    .split(/[,，]/)
     .map((s) => s.trim())
     .filter(Boolean)
+}
+
+function parseOperators(raw) {
+  return String(raw || '')
+    .split(/[,，]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const idx = entry.indexOf(':')
+      if (idx === -1) return { lineId: entry, alias: '' }
+      return {
+        lineId: entry.slice(0, idx).trim(),
+        alias: entry.slice(idx + 1).trim()
+      }
+    })
+    .filter((item) => item.lineId)
+}
+
+function formatBooking(b) {
+  return {
+    id: b['預約單號'] || '',
+    lineId: b['LINE_ID'] || '',
+    name: b['姓名'] || '',
+    phone: b['聯絡電話'] || '',
+    date: b['預約日期'] || '',
+    slot: b['預約時段'] || '',
+    location: b['預約地點'] || '',
+    plate: b['車牌'] || '',
+    carType: b['車型'] || '',
+    plan: b['主方案'] || '',
+    addons: b['加購項目'] || '',
+    amount: toNumber(b['預估金額']),
+    status: b['狀態'] || '待確認',
+    customerNote: b['客戶備註'] || '',
+    serviceNote: b['服務紀錄'] || '',
+    source: b['流量來源'] || '',
+    createdAt: b['建立時間'] || '',
+    operatorId: b['經營者LINE_ID'] || '',
+    operatorName: b['經營者名稱'] || '',
+    acceptedAt: b['接單時間'] || '',
+    ratingAttitude: toNumber(b['服務態度評分']),
+    ratingQuality: toNumber(b['施工品質評分']),
+    reviewComment: b['客戶評論'] || '',
+    reviewedAt: b['評論時間'] || ''
+  }
+}
+
+function formatMessage(m) {
+  return {
+    id: m['訊息ID'] || '',
+    lineId: m['LINE_ID'] || '',
+    name: m['姓名'] || '',
+    sender: m['發送者'] || '',
+    content: m['內容'] || '',
+    read: m['已讀'] || 'N',
+    createdAt: m['時間'] || ''
+  }
+}
+
+function round1(value) {
+  return Math.round(value * 10) / 10
+}
+
+function buildOperatorStats(formattedBookings, settings) {
+  const operatorList = parseOperators(settings.OPERATOR_LINE_IDS)
+  const map = {}
+
+  operatorList.forEach((op) => {
+    map[op.lineId] = {
+      operatorId: op.lineId,
+      operatorName: op.alias || op.lineId.slice(0, 8),
+      acceptedCount: 0,
+      completedCount: 0,
+      reviewCount: 0,
+      sumAttitude: 0,
+      sumQuality: 0,
+      recentReviews: []
+    }
+  })
+
+  formattedBookings.forEach((b) => {
+    if (!b.operatorId) return
+    if (!map[b.operatorId]) {
+      map[b.operatorId] = {
+        operatorId: b.operatorId,
+        operatorName: b.operatorName || b.operatorId.slice(0, 8),
+        acceptedCount: 0,
+        completedCount: 0,
+        reviewCount: 0,
+        sumAttitude: 0,
+        sumQuality: 0,
+        recentReviews: []
+      }
+    }
+    const stat = map[b.operatorId]
+    if (b.operatorName) stat.operatorName = b.operatorName
+    if (b.status !== '已取消') stat.acceptedCount++
+    if (b.status === '已完成') stat.completedCount++
+
+    if (b.ratingAttitude >= 1 && b.ratingQuality >= 1) {
+      stat.reviewCount++
+      stat.sumAttitude += b.ratingAttitude
+      stat.sumQuality += b.ratingQuality
+      stat.recentReviews.push({
+        customer: maskCustomerName(b.name),
+        date: b.date,
+        carType: b.carType,
+        plan: b.plan,
+        ratingAttitude: b.ratingAttitude,
+        ratingQuality: b.ratingQuality,
+        comment: b.reviewComment || '',
+        reviewedAt: b.reviewedAt || ''
+      })
+    }
+  })
+
+  return Object.keys(map)
+    .map((key) => {
+      const s = map[key]
+      const avgAttitude = s.reviewCount > 0 ? round1(s.sumAttitude / s.reviewCount) : 0
+      const avgQuality = s.reviewCount > 0 ? round1(s.sumQuality / s.reviewCount) : 0
+      const avgOverall = s.reviewCount > 0 ? round1((avgAttitude + avgQuality) / 2) : 0
+      s.recentReviews.sort((a, b) => String(b.reviewedAt).localeCompare(String(a.reviewedAt)))
+      return {
+        operatorId: s.operatorId,
+        operatorName: s.operatorName,
+        acceptedCount: s.acceptedCount,
+        completedCount: s.completedCount,
+        reviewCount: s.reviewCount,
+        avgAttitude,
+        avgQuality,
+        avgOverall,
+        recentReviews: s.recentReviews.slice(0, 10)
+      }
+    })
+    .sort((a, b) => {
+      if (b.avgOverall !== a.avgOverall) return b.avgOverall - a.avgOverall
+      return b.completedCount - a.completedCount
+    })
 }
 
 function getPublicBootstrap() {
@@ -162,21 +315,17 @@ function getPublicBootstrap() {
 
   const settings = getSettingsMap()
   const closedDates = String(settings.CLOSED_DATES || '')
-    .split(',')
+    .split(/[,，]/)
     .map((s) => s.trim())
     .filter(Boolean)
 
-  // 只回傳未來 60 天已被佔用的「日期|時段」鍵值，絕不暴露個人個資
-  const bookings = readTableObjects(SHEETS.BOOKINGS)
+  const formattedBookings = readTableObjects(SHEETS.BOOKINGS).map(formatBooking)
   const todayStr = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd')
   const bookedSlotKeys = []
-  bookings.forEach((b) => {
-    const status = b['狀態'] || '待確認'
-    const date = b['預約日期'] || ''
-    const slot = b['預約時段'] || ''
-    if (!date || !slot || date < todayStr) return
-    if (status !== '已取消') {
-      bookedSlotKeys.push(date + '|' + slot)
+  formattedBookings.forEach((b) => {
+    if (!b.date || !b.slot || b.date < todayStr) return
+    if (b.status !== '已取消') {
+      bookedSlotKeys.push(b.date + '|' + b.slot)
     }
   })
 
@@ -186,6 +335,7 @@ function getPublicBootstrap() {
     priceTable,
     slots,
     bookedSlotKeys: Array.from(new Set(bookedSlotKeys)),
+    operatorStats: buildOperatorStats(formattedBookings, settings),
     publicSettings: {
       shopName: settings.SHOP_NAME || '晶X5 預約到點鍍膜',
       serviceArea: settings.SERVICE_AREA || '高雄楠梓／橋頭（免車馬費・已含投幣洗車費）',
@@ -237,40 +387,6 @@ function getVehiclesByLineId(lineId) {
     }))
 }
 
-function formatBooking(b) {
-  return {
-    id: b['預約單號'] || '',
-    lineId: b['LINE_ID'] || '',
-    name: b['姓名'] || '',
-    phone: b['聯絡電話'] || '',
-    date: b['預約日期'] || '',
-    slot: b['預約時段'] || '',
-    location: b['預約地點'] || '',
-    plate: b['車牌'] || '',
-    carType: b['車型'] || '',
-    plan: b['主方案'] || '',
-    addons: b['加購項目'] || '',
-    amount: toNumber(b['預估金額']),
-    status: b['狀態'] || '待確認',
-    customerNote: b['客戶備註'] || '',
-    serviceNote: b['服務紀錄'] || '',
-    source: b['流量來源'] || '',
-    createdAt: b['建立時間'] || ''
-  }
-}
-
-function formatMessage(m) {
-  return {
-    id: m['訊息ID'] || '',
-    lineId: m['LINE_ID'] || '',
-    name: m['姓名'] || '',
-    sender: m['發送者'] || '',
-    content: m['內容'] || '',
-    read: m['已讀'] || 'N',
-    createdAt: m['時間'] || ''
-  }
-}
-
 function calculateBookingPrice(carType, planCode, addons) {
   const prices = readTableObjects(SHEETS.PRICES)
   const item = prices.find((r) => r['車型'] === carType)
@@ -317,13 +433,15 @@ function upsertMember(lineId, payload) {
   const existing = getMemberByLineId(lineId)
   const now = nowString()
 
+  const phoneVal = payload.phone !== undefined ? preservePhoneText(payload.phone) : (existing ? preservePhoneText(existing['聯絡電話']) : '')
+
   if (existing) {
     const rowIdx = existing._rowIndex
     const rowValues = [
       lineId,
       payload.name !== undefined ? String(payload.name).trim() : (existing['姓名'] || ''),
       payload.district !== undefined ? String(payload.district).trim() : (existing['縣市區'] || ''),
-      payload.phone !== undefined ? String(payload.phone).trim() : (existing['聯絡電話'] || ''),
+      phoneVal,
       payload.plate !== undefined ? String(payload.plate).trim().toUpperCase() : (existing['車牌'] || ''),
       payload.carType !== undefined ? String(payload.carType).trim() : (existing['車型'] || ''),
       payload.note !== undefined ? String(payload.note).trim() : (existing['備註'] || ''),
@@ -338,7 +456,7 @@ function upsertMember(lineId, payload) {
     lineId,
     String(payload.name || '').trim(),
     String(payload.district || '').trim(),
-    String(payload.phone || '').trim(),
+    phoneVal,
     String(payload.plate || '').trim().toUpperCase(),
     String(payload.carType || '').trim(),
     String(payload.note || '').trim(),
@@ -407,9 +525,15 @@ function doPost(e) {
     const user = verifyLineToken(body.accessToken)
     const settings = getSettingsMap()
     const isAdmin = getAdminIds(settings).indexOf(user.userId) !== -1
+    const operators = parseOperators(settings.OPERATOR_LINE_IDS)
+    const matchedOp = operators.find((op) => op.lineId === user.userId) || null
+    const isOperator = Boolean(matchedOp)
+    const memberObj = getMemberByLineId(user.userId)
+    const operatorName = matchedOp
+      ? (matchedOp.alias || (memberObj && memberObj['姓名']) || user.displayName)
+      : ''
 
     if (action === 'me') {
-      const m = getMemberByLineId(user.userId)
       const vehicles = getVehiclesByLineId(user.userId)
       const bookings = readTableObjects(SHEETS.BOOKINGS)
         .filter((b) => b['LINE_ID'] === user.userId)
@@ -424,17 +548,19 @@ function doPost(e) {
         data: {
           user,
           isAdmin,
-          profile: m
+          isOperator,
+          operatorName,
+          profile: memberObj
             ? {
-              lineId: m['LINE_ID'],
-              name: m['姓名'] || user.displayName,
-              district: m['縣市區'] || '',
-              phone: m['聯絡電話'] || '',
-              plate: m['車牌'] || '',
-              carType: m['車型'] || '',
-              note: m['備註'] || '',
-              createdAt: m['建立時間'] || '',
-              updatedAt: m['更新時間'] || ''
+              lineId: memberObj['LINE_ID'],
+              name: memberObj['姓名'] || user.displayName,
+              district: memberObj['縣市區'] || '',
+              phone: memberObj['聯絡電話'] || '',
+              plate: memberObj['車牌'] || '',
+              carType: memberObj['車型'] || '',
+              note: memberObj['備註'] || '',
+              createdAt: memberObj['建立時間'] || '',
+              updatedAt: memberObj['更新時間'] || ''
             }
             : {
               lineId: user.userId,
@@ -472,7 +598,7 @@ function doPost(e) {
             lineId: updated[0],
             name: updated[1],
             district: updated[2],
-            phone: updated[3],
+            phone: String(updated[3]).replace(/^'/, ''),
             plate: updated[4],
             carType: updated[5],
             note: updated[6],
@@ -530,14 +656,13 @@ function doPost(e) {
         }
 
         const closedDates = String(settings.CLOSED_DATES || '')
-          .split(',')
+          .split(/[,，]/)
           .map((s) => s.trim())
           .filter(Boolean)
         if (closedDates.indexOf(date) !== -1) {
           return jsonOut({ ok: false, error: '該日期為公休日，請選擇其他日期' })
         }
 
-        // 檢查時段衝突（排除已取消）
         const existingConflict = readTableObjects(SHEETS.BOOKINGS).find(
           (row) => row['預約日期'] === date && row['預約時段'] === slot && row['狀態'] !== '已取消'
         )
@@ -553,7 +678,7 @@ function doPost(e) {
           orderId,
           user.userId,
           name,
-          phone,
+          preservePhoneText(phone),
           date,
           slot,
           location,
@@ -566,11 +691,17 @@ function doPost(e) {
           customerNote,
           '',
           source,
-          createdAt
+          createdAt,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          ''
         ]
         getSheet(SHEETS.BOOKINGS).appendRow(bookingRow)
 
-        // 隱形註冊：同步建立或更新會員資料與車輛
         upsertMember(user.userId, { name, district, phone, plate, carType, note: customerNote })
         ensureVehicle(user.userId, plate, carType, '')
 
@@ -611,7 +742,14 @@ function doPost(e) {
               customerNote,
               serviceNote: '',
               source,
-              createdAt
+              createdAt,
+              operatorId: '',
+              operatorName: '',
+              acceptedAt: '',
+              ratingAttitude: 0,
+              ratingQuality: 0,
+              reviewComment: '',
+              reviewedAt: ''
             }
           }
         })
@@ -628,10 +766,65 @@ function doPost(e) {
         return jsonOut({ ok: false, error: '找不到該預約紀錄' })
       }
       if (target['狀態'] !== '待確認') {
-        return jsonOut({ ok: false, error: '僅「待確認」狀態可自行取消，如需異動請留言給管理者' })
+        return jsonOut({ ok: false, error: '僅「待確認」狀態可自行取消，如需異動請留言給經營者' })
       }
       getSheet(SHEETS.BOOKINGS).getRange(target._rowIndex, 13).setValue('已取消')
       return jsonOut({ ok: true, data: { bookingId: orderId, status: '已取消' } })
+    }
+
+    if (action === 'submitReview') {
+      const rev = body.review || {}
+      const orderId = String(rev.bookingId || '').trim()
+      const ratingAttitude = Number(rev.ratingAttitude)
+      const ratingQuality = Number(rev.ratingQuality)
+      const reviewComment = String(rev.reviewComment || '').trim()
+
+      if (!orderId) return jsonOut({ ok: false, error: '缺少預約單號' })
+      if (!Number.isInteger(ratingAttitude) || ratingAttitude < 1 || ratingAttitude > 5) {
+        return jsonOut({ ok: false, error: '請為「服務態度」選擇 1 到 5 顆星' })
+      }
+      if (!Number.isInteger(ratingQuality) || ratingQuality < 1 || ratingQuality > 5) {
+        return jsonOut({ ok: false, error: '請為「施工品質」選擇 1 到 5 顆星' })
+      }
+
+      const rows = readTableObjects(SHEETS.BOOKINGS)
+      const target = rows.find((r) => r['預約單號'] === orderId && r['LINE_ID'] === user.userId)
+      if (!target) {
+        return jsonOut({ ok: false, error: '找不到該筆預約紀錄' })
+      }
+      if (target['狀態'] !== '已完成') {
+        return jsonOut({ ok: false, error: '僅「已完成」的服務可以進行評論' })
+      }
+      if (target['評論時間']) {
+        return jsonOut({ ok: false, error: '此筆服務已完成評論，感謝您的回饋！' })
+      }
+
+      const reviewedAt = nowString()
+      getSheet(SHEETS.BOOKINGS)
+        .getRange(target._rowIndex, 21, 1, 4)
+        .setValues([[ratingAttitude, ratingQuality, reviewComment, reviewedAt]])
+
+      trySendNotifyEmail(
+        '【Star5 客戶新評價】' + (target['經營者名稱'] || '未指定') + ' - 態度' + ratingAttitude + '/品質' + ratingQuality,
+        [
+          '預約單號：' + orderId,
+          '負責經營者：' + (target['經營者名稱'] || ''),
+          '服務態度：' + ratingAttitude + ' 星',
+          '施工品質：' + ratingQuality + ' 星',
+          '評論內容：' + (reviewComment || '（未填寫文字）')
+        ].join('\n')
+      )
+
+      return jsonOut({
+        ok: true,
+        data: {
+          bookingId: orderId,
+          ratingAttitude,
+          ratingQuality,
+          reviewComment,
+          reviewedAt
+        }
+      })
     }
 
     if (action === 'sendMessage') {
@@ -639,8 +832,7 @@ function doPost(e) {
       if (!content) {
         return jsonOut({ ok: false, error: '訊息內容不能為空' })
       }
-      const m = getMemberByLineId(user.userId)
-      const name = (m && m['姓名']) || user.displayName || '會員'
+      const name = (memberObj && memberObj['姓名']) || user.displayName || '會員'
       const msgId = 'M' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMddHHmmss') + Math.floor(Math.random() * 90 + 10)
       const createdAt = nowString()
       getSheet(SHEETS.MESSAGES).appendRow([msgId, user.userId, name, '會員', content, 'N', createdAt])
@@ -658,9 +850,121 @@ function doPost(e) {
       })
     }
 
-    // ============ 以下為管理員專用 API ============
+    // ============ 以下為經營者專用 API（管理者不可接單） ============
+    if (action.indexOf('operator') === 0) {
+      if (!isOperator) {
+        return jsonOut({ ok: false, error: '權限不足：僅經營者可接單與操作施工進度，管理者不可接單' })
+      }
+
+      if (action === 'operatorGetAll') {
+        const bookings = readTableObjects(SHEETS.BOOKINGS).map(formatBooking).reverse()
+        const messages = readTableObjects(SHEETS.MESSAGES).map(formatMessage)
+        return jsonOut({
+          ok: true,
+          data: {
+            bookings,
+            messages,
+            operatorStats: buildOperatorStats(bookings, settings)
+          }
+        })
+      }
+
+      if (action === 'operatorAcceptBooking') {
+        const lock = LockService.getScriptLock()
+        lock.waitLock(10000)
+        try {
+          const orderId = String(body.bookingId || '').trim()
+          const rows = readTableObjects(SHEETS.BOOKINGS)
+          const target = rows.find((r) => r['預約單號'] === orderId)
+          if (!target) {
+            return jsonOut({ ok: false, error: '找不到預約單號：' + orderId })
+          }
+          if (target['狀態'] !== '待確認' || target['經營者LINE_ID']) {
+            return jsonOut({ ok: false, error: '此訂單已被其他經營者接走或狀態已變更' })
+          }
+          const sheet = getSheet(SHEETS.BOOKINGS)
+          const acceptedAt = nowString()
+          sheet.getRange(target._rowIndex, 13).setValue('已確認')
+          sheet.getRange(target._rowIndex, 18, 1, 3).setValues([[user.userId, operatorName, acceptedAt]])
+          return jsonOut({
+            ok: true,
+            data: {
+              id: orderId,
+              status: '已確認',
+              operatorId: user.userId,
+              operatorName,
+              acceptedAt
+            }
+          })
+        } finally {
+          lock.releaseLock()
+        }
+      }
+
+      if (action === 'operatorUpdateBooking') {
+        const payload = body.booking || {}
+        const orderId = String(payload.id || '').trim()
+        const rows = readTableObjects(SHEETS.BOOKINGS)
+        const target = rows.find((r) => r['預約單號'] === orderId)
+        if (!target) {
+          return jsonOut({ ok: false, error: '找不到預約單號：' + orderId })
+        }
+        if (target['經營者LINE_ID'] !== user.userId) {
+          return jsonOut({ ok: false, error: '僅接單本人可更新此筆訂單進度與服務紀錄' })
+        }
+        const sheet = getSheet(SHEETS.BOOKINGS)
+        const r = target._rowIndex
+        if (payload.date !== undefined) sheet.getRange(r, 5).setValue(String(payload.date).trim())
+        if (payload.slot !== undefined) sheet.getRange(r, 6).setValue(String(payload.slot).trim())
+        if (payload.location !== undefined) sheet.getRange(r, 7).setValue(String(payload.location).trim())
+        if (payload.amount !== undefined) sheet.getRange(r, 12).setValue(toNumber(payload.amount))
+        if (payload.status !== undefined) {
+          const nextStatus = String(payload.status).trim()
+          if (OPERATOR_EDITABLE_STATUSES.indexOf(nextStatus) === -1) {
+            return jsonOut({ ok: false, error: '無效的訂單狀態：' + nextStatus })
+          }
+          sheet.getRange(r, 13).setValue(nextStatus)
+        }
+        if (payload.serviceNote !== undefined) sheet.getRange(r, 15).setValue(String(payload.serviceNote).trim())
+        return jsonOut({ ok: true, data: { updated: true, id: orderId } })
+      }
+
+      if (action === 'operatorReplyMessage') {
+        const targetLineId = String(body.targetLineId || '').trim()
+        const content = String(body.content || '').trim()
+        if (!targetLineId || !content) {
+          return jsonOut({ ok: false, error: '缺少回覆對象或訊息內容' })
+        }
+        const member = getMemberByLineId(targetLineId)
+        const name = (member && member['姓名']) || '會員'
+        const msgSheet = getSheet(SHEETS.MESSAGES)
+        readTableObjects(SHEETS.MESSAGES).forEach((m) => {
+          if (m['LINE_ID'] === targetLineId && m['發送者'] === '會員' && m['已讀'] !== 'Y') {
+            msgSheet.getRange(m._rowIndex, 6).setValue('Y')
+          }
+        })
+        const msgId = 'OP' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMddHHmmss') + Math.floor(Math.random() * 90 + 10)
+        const createdAt = nowString()
+        const senderLabel = '經營者（' + operatorName + '）'
+        msgSheet.appendRow([msgId, targetLineId, name, senderLabel, content, 'Y', createdAt])
+        return jsonOut({
+          ok: true,
+          data: {
+            message: { id: msgId, lineId: targetLineId, name, sender: senderLabel, content, read: 'Y', createdAt }
+          }
+        })
+      }
+
+      return jsonOut({ ok: false, error: '不支援的經營者 action：' + action })
+    }
+
+    // ============ 以下為管理者專用 API（僅設定與監控，嚴格禁止接單） ============
+    if (action === 'adminUpdateBooking') {
+      return jsonOut({ ok: false, error: '權限限制：管理者僅負責後台選項設定與監控，不可接單或修改施工派工，請由經營者操作' })
+    }
+
     if (!isAdmin) {
-      return jsonOut({ ok: false, error: '權限不足：僅指定管理員 LINE_ID 可操作' })
+      return jsonOut({ ok: false, error: '權限不足：僅指定管理者 LINE_ID 可操作' })
     }
 
     if (action === 'adminGetAll') {
@@ -682,27 +986,14 @@ function doPost(e) {
       })
       return jsonOut({
         ok: true,
-        data: { bookings, messages, members, optionSheets }
+        data: {
+          bookings,
+          messages,
+          members,
+          optionSheets,
+          operatorStats: buildOperatorStats(bookings, settings)
+        }
       })
-    }
-
-    if (action === 'adminUpdateBooking') {
-      const payload = body.booking || {}
-      const orderId = String(payload.id || '').trim()
-      const rows = readTableObjects(SHEETS.BOOKINGS)
-      const target = rows.find((r) => r['預約單號'] === orderId)
-      if (!target) {
-        return jsonOut({ ok: false, error: '找不到預約單號：' + orderId })
-      }
-      const sheet = getSheet(SHEETS.BOOKINGS)
-      const r = target._rowIndex
-      if (payload.date !== undefined) sheet.getRange(r, 5).setValue(String(payload.date).trim())
-      if (payload.slot !== undefined) sheet.getRange(r, 6).setValue(String(payload.slot).trim())
-      if (payload.location !== undefined) sheet.getRange(r, 7).setValue(String(payload.location).trim())
-      if (payload.amount !== undefined) sheet.getRange(r, 12).setValue(toNumber(payload.amount))
-      if (payload.status !== undefined) sheet.getRange(r, 13).setValue(String(payload.status).trim())
-      if (payload.serviceNote !== undefined) sheet.getRange(r, 15).setValue(String(payload.serviceNote).trim())
-      return jsonOut({ ok: true, data: { updated: true, id: orderId } })
     }
 
     if (action === 'adminReplyMessage') {
@@ -714,8 +1005,7 @@ function doPost(e) {
       const member = getMemberByLineId(targetLineId)
       const name = (member && member['姓名']) || '會員'
       const msgSheet = getSheet(SHEETS.MESSAGES)
-      const allMsgs = readTableObjects(SHEETS.MESSAGES)
-      allMsgs.forEach((m) => {
+      readTableObjects(SHEETS.MESSAGES).forEach((m) => {
         if (m['LINE_ID'] === targetLineId && m['發送者'] === '會員' && m['已讀'] !== 'Y') {
           msgSheet.getRange(m._rowIndex, 6).setValue('Y')
         }

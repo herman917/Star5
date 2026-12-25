@@ -1,8 +1,14 @@
 import { CONFIG, isLiveMode, isLiffConfigured } from './config.js'
 import { INITIAL_MOCK_DATA, INITIAL_DEMO_STATE } from './mockData.js'
-import { calculatePrice, extractTrafficSource } from './pricing.js'
+import {
+  calculatePrice,
+  computeOperatorStats,
+  extractTrafficSource,
+  parseOperatorsConfig,
+  validateReviewInput
+} from './pricing.js'
 
-const DEMO_STORAGE_KEY = 'star5_demo_state_v2'
+const DEMO_STORAGE_KEY = 'star5_demo_state_v3'
 const DRAFT_STORAGE_KEY = 'star5_booking_draft_v1'
 const SOURCE_STORAGE_KEY = 'star5_traffic_source_v1'
 
@@ -14,6 +20,32 @@ function nowString() {
   const d = new Date()
   const pad = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+function getDemoIdentity(state) {
+  if (state.role === 'guest') return null
+  if (state.role === 'admin') {
+    return {
+      user: { userId: 'U_DEMO_ADMIN_01', displayName: '晶X5（管理者預覽）', pictureUrl: '' },
+      isAdmin: true,
+      isOperator: false,
+      operatorName: ''
+    }
+  }
+  if (state.role === 'operator') {
+    return {
+      user: { userId: 'U_DEMO_OPERATOR_01', displayName: '蕭B師傅', pictureUrl: '' },
+      isAdmin: false,
+      isOperator: true,
+      operatorName: '蕭B師傅'
+    }
+  }
+  return {
+    user: { userId: 'U_DEMO_MEMBER_01', displayName: '王小明', pictureUrl: '' },
+    isAdmin: false,
+    isOperator: false,
+    operatorName: ''
+  }
 }
 
 function loadDemoState() {
@@ -68,12 +100,21 @@ export function captureTrafficSource() {
   return localStorage.getItem(SOURCE_STORAGE_KEY) || (isLiffConfigured() ? 'line_liff' : 'direct')
 }
 
+function getDemoSettingsMap(state) {
+  const settingsRows = state.optionSheets['系統設定'] || []
+  const map = {}
+  settingsRows.slice(1).forEach((r) => {
+    if (r[0]) map[r[0]] = r[1] || ''
+  })
+  return map
+}
+
 function buildBootstrapFromDemo(state) {
   const districtsRows = state.optionSheets['選項-縣市區'] || []
   const locationsRows = state.optionSheets['選項-預約地點'] || []
   const pricesRows = state.optionSheets['選項-車型價目表'] || []
   const slotsRows = state.optionSheets['選項-預約時段'] || []
-  const settingsRows = state.optionSheets['系統設定'] || []
+  const settingsMap = getDemoSettingsMap(state)
 
   const districts = districtsRows
     .filter((r) => (r[0] || r[1]) && !(r[0] === '縣市' && (r[1] === '區' || r[1] === '區域')))
@@ -102,13 +143,8 @@ function buildBootstrapFromDemo(state) {
     key: `${r[0] || ''} ${r[1] || ''}`.trim()
   }))
 
-  const settingsMap = {}
-  settingsRows.slice(1).forEach((r) => {
-    if (r[0]) settingsMap[r[0]] = r[1] || ''
-  })
-
   const closedDates = String(settingsMap.CLOSED_DATES || '')
-    .split(',')
+    .split(/[,，]/)
     .map((s) => s.trim())
     .filter(Boolean)
 
@@ -120,12 +156,16 @@ function buildBootstrapFromDemo(state) {
     )
   )
 
+  const operatorList = parseOperatorsConfig(settingsMap.OPERATOR_LINE_IDS || '')
+  const operatorStats = computeOperatorStats(state.bookings, operatorList)
+
   return {
     districts,
     locations,
     priceTable,
     slots,
     bookedSlotKeys,
+    operatorStats,
     publicSettings: {
       shopName: settingsMap.SHOP_NAME || INITIAL_MOCK_DATA.publicSettings.shopName,
       serviceArea: settingsMap.SERVICE_AREA || INITIAL_MOCK_DATA.publicSettings.serviceArea,
@@ -247,33 +287,35 @@ export async function apiBootstrap() {
       (d) => !(d.city === '縣市' && (d.district === '區' || d.district === '區域'))
     )
   }
+  if (!Array.isArray(json.data.operatorStats)) {
+    json.data.operatorStats = []
+  }
   return json.data
 }
 
 export async function apiGetMe(accessToken) {
   if (!isLiveMode()) {
     const state = loadDemoState()
-    if (state.role === 'guest') return null
-    const isAdmin = state.role === 'admin'
-    const user = isAdmin
-      ? { userId: 'U_DEMO_ADMIN_01', displayName: '晶X5（管理員預覽）', pictureUrl: '' }
-      : { userId: 'U_DEMO_MEMBER_01', displayName: '王小明', pictureUrl: '' }
-    const member = state.members.find((m) => m.lineId === user.userId)
+    const id = getDemoIdentity(state)
+    if (!id) return null
+    const member = state.members.find((m) => m.lineId === id.user.userId)
     return {
-      user,
-      isAdmin,
+      user: id.user,
+      isAdmin: id.isAdmin,
+      isOperator: id.isOperator,
+      operatorName: id.operatorName,
       profile: member || {
-        lineId: user.userId,
-        name: user.displayName,
+        lineId: id.user.userId,
+        name: id.user.displayName,
         district: '高雄市楠梓區',
         phone: '',
         plate: '',
         carType: '',
         note: ''
       },
-      vehicles: state.vehicles.filter((v) => v.lineId === user.userId),
-      bookings: state.bookings.filter((b) => b.lineId === user.userId).slice().reverse(),
-      messages: state.messages.filter((m) => m.lineId === user.userId)
+      vehicles: state.vehicles.filter((v) => v.lineId === id.user.userId),
+      bookings: state.bookings.filter((b) => b.lineId === id.user.userId).slice().reverse(),
+      messages: state.messages.filter((m) => m.lineId === id.user.userId)
     }
   }
   return callGasPost({ action: 'me', accessToken })
@@ -282,7 +324,9 @@ export async function apiGetMe(accessToken) {
 export async function apiSaveProfile(accessToken, profile) {
   if (!isLiveMode()) {
     const state = loadDemoState()
-    const userId = state.role === 'admin' ? 'U_DEMO_ADMIN_01' : 'U_DEMO_MEMBER_01'
+    const id = getDemoIdentity(state)
+    if (!id) throw new Error('請先登入')
+    const userId = id.user.userId
     const idx = state.members.findIndex((m) => m.lineId === userId)
     const updated = {
       lineId: userId,
@@ -308,7 +352,9 @@ export async function apiSaveProfile(accessToken, profile) {
 export async function apiAddVehicle(accessToken, vehicle) {
   if (!isLiveMode()) {
     const state = loadDemoState()
-    const userId = state.role === 'admin' ? 'U_DEMO_ADMIN_01' : 'U_DEMO_MEMBER_01'
+    const id = getDemoIdentity(state)
+    if (!id) throw new Error('請先登入')
+    const userId = id.user.userId
     const plate = String(vehicle.plate || '').trim().toUpperCase()
     const carType = String(vehicle.carType || '').trim()
     if (!plate || !carType) throw new Error('請填寫車牌並選擇車型')
@@ -332,7 +378,9 @@ export async function apiAddVehicle(accessToken, vehicle) {
 export async function apiDeleteVehicle(accessToken, vehicleId) {
   if (!isLiveMode()) {
     const state = loadDemoState()
-    const userId = state.role === 'admin' ? 'U_DEMO_ADMIN_01' : 'U_DEMO_MEMBER_01'
+    const id = getDemoIdentity(state)
+    if (!id) throw new Error('請先登入')
+    const userId = id.user.userId
     state.vehicles = state.vehicles.filter((v) => !(v.id === vehicleId && v.lineId === userId))
     saveDemoState(state)
     return { vehicles: state.vehicles.filter((v) => v.lineId === userId) }
@@ -343,8 +391,10 @@ export async function apiDeleteVehicle(accessToken, vehicleId) {
 export async function apiCreateBooking(accessToken, booking) {
   if (!isLiveMode()) {
     const state = loadDemoState()
+    const id = getDemoIdentity(state)
+    if (!id) throw new Error('請先登入')
     const bootstrap = buildBootstrapFromDemo(state)
-    const userId = state.role === 'admin' ? 'U_DEMO_ADMIN_01' : 'U_DEMO_MEMBER_01'
+    const userId = id.user.userId
     const conflict = state.bookings.find(
       (b) => b.date === booking.date && b.slot === booking.slot && b.status !== '已取消'
     )
@@ -373,7 +423,14 @@ export async function apiCreateBooking(accessToken, booking) {
       customerNote: booking.customerNote || '',
       serviceNote: '',
       source: booking.source || 'demo',
-      createdAt: nowString()
+      createdAt: nowString(),
+      operatorId: '',
+      operatorName: '',
+      acceptedAt: '',
+      ratingAttitude: 0,
+      ratingQuality: 0,
+      reviewComment: '',
+      reviewedAt: ''
     }
     state.bookings.push(created)
     if (!state.vehicles.some((v) => v.lineId === userId && v.plate === created.plate)) {
@@ -404,15 +461,45 @@ export async function apiCancelMyBooking(accessToken, bookingId) {
   return callGasPost({ action: 'cancelMyBooking', accessToken, bookingId })
 }
 
+export async function apiSubmitReview(accessToken, review) {
+  if (!isLiveMode()) {
+    const state = loadDemoState()
+    const id = getDemoIdentity(state)
+    if (!id) throw new Error('請先登入')
+    const errs = validateReviewInput(review)
+    if (errs.length > 0) throw new Error(errs[0])
+    const target = state.bookings.find((b) => b.id === review.bookingId && b.lineId === id.user.userId)
+    if (!target) throw new Error('找不到該筆預約紀錄')
+    if (target.status !== '已完成') throw new Error('僅「已完成」的服務可以評論')
+    if (target.reviewedAt) throw new Error('此筆服務已評論過')
+    const reviewedAt = nowString()
+    target.ratingAttitude = Number(review.ratingAttitude)
+    target.ratingQuality = Number(review.ratingQuality)
+    target.reviewComment = String(review.reviewComment || '').trim()
+    target.reviewedAt = reviewedAt
+    saveDemoState(state)
+    return {
+      bookingId: target.id,
+      ratingAttitude: target.ratingAttitude,
+      ratingQuality: target.ratingQuality,
+      reviewComment: target.reviewComment,
+      reviewedAt
+    }
+  }
+  return callGasPost({ action: 'submitReview', accessToken, review })
+}
+
 export async function apiSendMessage(accessToken, content) {
   if (!isLiveMode()) {
     const state = loadDemoState()
-    const userId = state.role === 'admin' ? 'U_DEMO_ADMIN_01' : 'U_DEMO_MEMBER_01'
+    const id = getDemoIdentity(state)
+    if (!id) throw new Error('請先登入')
+    const userId = id.user.userId
     const member = state.members.find((m) => m.lineId === userId)
     const msg = {
       id: `M_DEMO_${Date.now()}`,
       lineId: userId,
-      name: (member && member.name) || 'Demo 會員',
+      name: (member && member.name) || id.user.displayName || 'Demo 會員',
       sender: '會員',
       content: String(content || '').trim(),
       read: 'N',
@@ -425,29 +512,117 @@ export async function apiSendMessage(accessToken, content) {
   return callGasPost({ action: 'sendMessage', accessToken, content })
 }
 
+// ============ 經營者專用 API ============
+export async function apiOperatorGetAll(accessToken) {
+  if (!isLiveMode()) {
+    const state = loadDemoState()
+    const id = getDemoIdentity(state)
+    if (!id || !id.isOperator) throw new Error('權限不足：僅經營者可接單')
+    const settingsMap = getDemoSettingsMap(state)
+    const operatorList = parseOperatorsConfig(settingsMap.OPERATOR_LINE_IDS || '')
+    return {
+      bookings: state.bookings.slice().reverse(),
+      messages: state.messages.slice(),
+      operatorStats: computeOperatorStats(state.bookings, operatorList)
+    }
+  }
+  return callGasPost({ action: 'operatorGetAll', accessToken })
+}
+
+export async function apiOperatorAcceptBooking(accessToken, bookingId) {
+  if (!isLiveMode()) {
+    const state = loadDemoState()
+    const id = getDemoIdentity(state)
+    if (!id || !id.isOperator) {
+      throw new Error('權限不足：僅經營者可接單，管理者不可接單')
+    }
+    const target = state.bookings.find((b) => b.id === bookingId)
+    if (!target) throw new Error('找不到該筆訂單')
+    if (target.status !== '待確認' || target.operatorId) {
+      throw new Error('此訂單已被其他經營者接走或狀態已變更')
+    }
+    target.status = '已確認'
+    target.operatorId = id.user.userId
+    target.operatorName = id.operatorName
+    target.acceptedAt = nowString()
+    saveDemoState(state)
+    return {
+      id: target.id,
+      status: target.status,
+      operatorId: target.operatorId,
+      operatorName: target.operatorName,
+      acceptedAt: target.acceptedAt
+    }
+  }
+  return callGasPost({ action: 'operatorAcceptBooking', accessToken, bookingId })
+}
+
+export async function apiOperatorUpdateBooking(accessToken, booking) {
+  if (!isLiveMode()) {
+    const state = loadDemoState()
+    const id = getDemoIdentity(state)
+    if (!id || !id.isOperator) {
+      throw new Error('權限不足：僅經營者可操作施工進度')
+    }
+    const target = state.bookings.find((b) => b.id === booking.id)
+    if (!target) throw new Error('找不到該預約')
+    if (target.operatorId !== id.user.userId) {
+      throw new Error('僅接單本人可修改此筆訂單')
+    }
+    Object.assign(target, {
+      status: booking.status,
+      amount: Number(booking.amount) || 0,
+      date: booking.date,
+      slot: booking.slot,
+      location: booking.location,
+      serviceNote: booking.serviceNote
+    })
+    saveDemoState(state)
+    return { updated: true, id: booking.id }
+  }
+  return callGasPost({ action: 'operatorUpdateBooking', accessToken, booking })
+}
+
+export async function apiOperatorReplyMessage(accessToken, targetLineId, content) {
+  if (!isLiveMode()) {
+    const state = loadDemoState()
+    const id = getDemoIdentity(state)
+    if (!id || !id.isOperator) throw new Error('權限不足：僅經營者可操作')
+    state.messages.forEach((m) => {
+      if (m.lineId === targetLineId && m.sender === '會員') m.read = 'Y'
+    })
+    const member = state.members.find((m) => m.lineId === targetLineId)
+    const msg = {
+      id: `OP_DEMO_${Date.now()}`,
+      lineId: targetLineId,
+      name: (member && member.name) || '會員',
+      sender: `經營者（${id.operatorName}）`,
+      content: String(content || '').trim(),
+      read: 'Y',
+      createdAt: nowString()
+    }
+    state.messages.push(msg)
+    saveDemoState(state)
+    return { message: msg }
+  }
+  return callGasPost({ action: 'operatorReplyMessage', accessToken, targetLineId, content })
+}
+
+// ============ 管理者專用 API（不可接單） ============
 export async function apiAdminGetAll(accessToken) {
   if (!isLiveMode()) {
     const state = loadDemoState()
+    const settingsMap = getDemoSettingsMap(state)
+    const operatorList = parseOperatorsConfig(settingsMap.OPERATOR_LINE_IDS || '')
     return {
       bookings: state.bookings.slice().reverse(),
       messages: state.messages.slice(),
       members: state.members.slice(),
-      optionSheets: clone(state.optionSheets)
+      optionSheets: clone(state.optionSheets),
+      operatorStats: computeOperatorStats(state.bookings, operatorList)
     }
   }
   return callGasPost({ action: 'adminGetAll', accessToken })
-}
-
-export async function apiAdminUpdateBooking(accessToken, booking) {
-  if (!isLiveMode()) {
-    const state = loadDemoState()
-    const target = state.bookings.find((b) => b.id === booking.id)
-    if (!target) throw new Error('找不到該預約')
-    Object.assign(target, booking)
-    saveDemoState(state)
-    return { updated: true, id: booking.id }
-  }
-  return callGasPost({ action: 'adminUpdateBooking', accessToken, booking })
 }
 
 export async function apiAdminReplyMessage(accessToken, targetLineId, content) {

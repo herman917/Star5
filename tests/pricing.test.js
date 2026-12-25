@@ -6,7 +6,11 @@ import {
   isDateClosed,
   isSlotBooked,
   extractTrafficSource,
-  validateBookingInput
+  validateBookingInput,
+  parseOperatorsConfig,
+  maskCustomerName,
+  validateReviewInput,
+  computeOperatorStats
 } from '../src/pricing.js'
 import { INITIAL_MOCK_DATA } from '../src/mockData.js'
 
@@ -83,5 +87,85 @@ describe('選項工作表 Schema 與 UTM 來源', () => {
         plate: 'ABC-1234'
       })
     ).toEqual([])
+  })
+})
+
+describe('三角色經營者設定與評價統計', () => {
+  it('正確解析經營者清單（含別名與全形逗號）', () => {
+    expect(parseOperatorsConfig('U111:蕭B師傅，U222:阿明師傅,U333')).toEqual([
+      { lineId: 'U111', alias: '蕭B師傅' },
+      { lineId: 'U222', alias: '阿明師傅' },
+      { lineId: 'U333', alias: '' }
+    ])
+  })
+
+  it('正確匿名化客戶姓名', () => {
+    expect(maskCustomerName('王小明')).toBe('王**')
+    expect(maskCustomerName('')).toBe('匿名車主')
+  })
+
+  it('驗證評論星等必須為 1-5 整數', () => {
+    expect(validateReviewInput({ ratingAttitude: 5, ratingQuality: 4 })).toEqual([])
+    expect(validateReviewInput({ ratingAttitude: 0, ratingQuality: 6 }).length).toBe(2)
+  })
+
+  it('正確統計與排序各經營者的態度、品質與綜合均分', () => {
+    const bookings = [
+      {
+        operatorId: 'U1',
+        operatorName: '師傅A',
+        name: '王小明',
+        date: '2026-12-10',
+        status: '已完成',
+        ratingAttitude: 5,
+        ratingQuality: 4,
+        reviewComment: '很好',
+        reviewedAt: '2026-12-10 18:00:00'
+      },
+      {
+        operatorId: 'U1',
+        operatorName: '師傅A',
+        name: '李大華',
+        date: '2026-12-12',
+        status: '已完成',
+        ratingAttitude: 4,
+        ratingQuality: 4,
+        reviewComment: '穩定',
+        reviewedAt: '2026-12-12 18:00:00'
+      },
+      {
+        operatorId: 'U2',
+        operatorName: '師傅B',
+        name: '陳小姐',
+        date: '2026-12-13',
+        status: '已完成',
+        ratingAttitude: 5,
+        ratingQuality: 5,
+        reviewComment: '超亮',
+        reviewedAt: '2026-12-13 18:00:00'
+      },
+      {
+        operatorId: 'U1',
+        operatorName: '師傅A',
+        name: '張先生',
+        date: '2026-12-15',
+        status: '已取消',
+        ratingAttitude: 0,
+        ratingQuality: 0
+      }
+    ]
+    const stats = computeOperatorStats(bookings, [
+      { lineId: 'U1', alias: '師傅A' },
+      { lineId: 'U2', alias: '師傅B' }
+    ])
+    expect(stats[0].operatorName).toBe('師傅B')
+    expect(stats[0].avgOverall).toBe(5)
+    expect(stats[1].operatorName).toBe('師傅A')
+    expect(stats[1].acceptedCount).toBe(2)
+    expect(stats[1].completedCount).toBe(2)
+    expect(stats[1].avgAttitude).toBe(4.5)
+    expect(stats[1].avgQuality).toBe(4)
+    expect(stats[1].avgOverall).toBe(4.3)
+    expect(stats[1].recentReviews[0].customer).toBe('李**')
   })
 })

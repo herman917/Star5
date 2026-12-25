@@ -5,12 +5,14 @@ import {
   PLANS,
   ADDONS,
   BOOKING_STATUSES,
+  OPERATOR_EDITABLE_STATUSES,
   OPTION_SHEET_SCHEMAS,
   calculatePrice,
   formatSlotDisplay,
   isDateClosed,
   isSlotBooked,
-  validateBookingInput
+  validateBookingInput,
+  validateReviewInput
 } from './pricing.js'
 import {
   initLiffIfConfigured,
@@ -30,9 +32,13 @@ import {
   apiDeleteVehicle,
   apiCreateBooking,
   apiCancelMyBooking,
+  apiSubmitReview,
   apiSendMessage,
+  apiOperatorGetAll,
+  apiOperatorAcceptBooking,
+  apiOperatorUpdateBooking,
+  apiOperatorReplyMessage,
   apiAdminGetAll,
-  apiAdminUpdateBooking,
   apiAdminReplyMessage,
   apiAdminSaveOptionSheet
 } from './api.js'
@@ -41,21 +47,26 @@ const state = {
   loading: true,
   loadingText: '正在載入「晶X5 預約到點鍍膜」資料…',
   fatalError: '',
-  activeTab: 'book', // 'book' | 'history' | 'profile' | 'messages' | 'admin'
-  adminSubTab: 'bookings', // 'bookings' | 'messages' | 'options'
+  activeTab: 'book', // 'book' | 'history' | 'ratings' | 'profile' | 'messages' | 'operator' | 'admin'
+  operatorSubTab: 'pool', // 'pool' | 'mine' | 'messages'
+  operatorReplyTarget: '',
+  operatorReplyInput: '',
+  adminSubTab: 'options', // 'options' | 'monitor' | 'messages'
   adminStatusFilter: '全部',
-  adminSelectedSheet: '選項-預約地點',
+  adminSelectedSheet: '系統設定',
   adminSheetDraftRows: [],
   adminReplyTarget: '',
   accessToken: '',
   bootstrap: null,
   me: null,
+  operatorData: null,
   adminData: null,
   trafficSource: 'direct',
   toast: null,
   submitting: false,
   pixelLoaded: false,
   districtFilter: '全部',
+  reviewDrafts: {}, // { [bookingId]: { ratingAttitude, ratingQuality, reviewComment } }
   bookingForm: {
     carType: '',
     planCode: 'C',
@@ -100,6 +111,11 @@ function tomorrowString() {
   d.setDate(d.getDate() + 1)
   const pad = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function renderStars(count) {
+  const n = Math.max(0, Math.min(5, Math.round(Number(count) || 0)))
+  return '★'.repeat(n) + '☆'.repeat(5 - n)
 }
 
 function initMetaPixel(pixelId) {
@@ -164,53 +180,79 @@ function hydrateBookingDefaults() {
   }
 }
 
-async function refreshAllData() {
-  state.bootstrap = await apiBootstrap()
-  initMetaPixel(state.bootstrap.publicSettings.metaPixelId)
-
-  if (!isLiveMode() || state.accessToken) {
-    state.me = await apiGetMe(state.accessToken)
-    if (state.me && state.me.isAdmin) {
-      state.adminData = await apiAdminGetAll(state.accessToken)
-      syncAdminOptionDraft()
-    } else {
-      state.adminData = null
-      if (state.activeTab === 'admin') state.activeTab = 'book'
-    }
-  } else {
-    state.me = null
-    state.adminData = null
-  }
-  hydrateBookingDefaults()
-}
-
 function syncAdminOptionDraft() {
   if (!state.adminData || !state.adminData.optionSheets) return
   const rows = state.adminData.optionSheets[state.adminSelectedSheet] || []
   state.adminSheetDraftRows = rows.map((r) => [...r])
 }
 
+async function loadRoleData() {
+  if (isLiveMode() && !state.accessToken) {
+    state.me = null
+    state.operatorData = null
+    state.adminData = null
+    return
+  }
+  state.me = await apiGetMe(state.accessToken)
+  if (!state.me) {
+    state.operatorData = null
+    state.adminData = null
+    if (state.activeTab === 'operator' || state.activeTab === 'admin') {
+      state.activeTab = 'book'
+    }
+    return
+  }
+
+  const tasks = []
+  if (state.me.isOperator) {
+    tasks.push(
+      apiOperatorGetAll(state.accessToken).then((d) => {
+        state.operatorData = d
+      })
+    )
+  } else {
+    state.operatorData = null
+    if (state.activeTab === 'operator') state.activeTab = 'book'
+  }
+
+  if (state.me.isAdmin) {
+    tasks.push(
+      apiAdminGetAll(state.accessToken).then((d) => {
+        state.adminData = d
+        syncAdminOptionDraft()
+      })
+    )
+  } else {
+    state.adminData = null
+    if (state.activeTab === 'admin') state.activeTab = 'book'
+  }
+
+  await Promise.all(tasks)
+}
+
+async function refreshAllData() {
+  state.bootstrap = await apiBootstrap()
+  initMetaPixel(state.bootstrap.publicSettings.metaPixelId)
+  await loadRoleData()
+  hydrateBookingDefaults()
+}
+
 async function loadMemberInBackground() {
   if (isLiveMode() && !state.accessToken) {
     state.me = null
+    state.operatorData = null
     state.adminData = null
     return
   }
   try {
-    state.me = await apiGetMe(state.accessToken)
-    if (state.me && state.me.isAdmin) {
-      state.adminData = await apiAdminGetAll(state.accessToken)
-      syncAdminOptionDraft()
-    } else {
-      state.adminData = null
-      if (state.activeTab === 'admin') state.activeTab = 'book'
-    }
+    await loadRoleData()
     hydrateBookingDefaults()
     render()
   } catch (err) {
     console.warn('會員資料載入失敗：', err)
     state.accessToken = ''
     state.me = null
+    state.operatorData = null
     state.adminData = null
     showToast(`會員登入驗證失敗：${err.message || err}`, true)
   }
@@ -283,8 +325,9 @@ function renderDemoBanner() {
       <span>🧪 <strong>預覽模式</strong>（尚未填入 GAS_API_URL，資料暫存瀏覽器）</span>
       <div style="display:flex;gap:6px;align-items:center;">
         <select id="demoRoleSelect" aria-label="切換預覽身份">
-          <option value="member" ${role === 'member' ? 'selected' : ''}>會員視角（王小明）</option>
-          <option value="admin" ${role === 'admin' ? 'selected' : ''}>管理員視角（晶X5）</option>
+          <option value="member" ${role === 'member' ? 'selected' : ''}>使用者視角（王小明）</option>
+          <option value="operator" ${role === 'operator' ? 'selected' : ''}>經營者視角（蕭B師傅・可接單）</option>
+          <option value="admin" ${role === 'admin' ? 'selected' : ''}>管理者視角（設定選項・不可接單）</option>
           <option value="guest" ${role === 'guest' ? 'selected' : ''}>陌生訪客（廣告落地）</option>
         </select>
         <button id="demoResetBtn" type="button">重置</button>
@@ -293,12 +336,18 @@ function renderDemoBanner() {
   `
 }
 
+function getIdentityBadges() {
+  if (!state.me) return '訪客預覽中'
+  const tags = []
+  if (state.me.isAdmin) tags.push('👑 管理者')
+  if (state.me.isOperator) tags.push('🛠️ 經營者')
+  if (tags.length === 0) tags.push('👤 會員')
+  return `${tags.join(' / ')}｜${esc(state.me.operatorName || state.me.user.displayName)}`
+}
+
 function renderHero() {
   const settings = state.bootstrap.publicSettings
   const fbUrl = settings.facebookUrl || 'https://www.facebook.com/'
-  const userLabel = state.me
-    ? `${state.me.isAdmin ? '👑 管理員' : '👤 會員'}｜${esc(state.me.user.displayName)}`
-    : '訪客預覽中'
   return `
     <header class="hero">
       <div class="hero-brand">STAR5 • DETAILING</div>
@@ -306,7 +355,7 @@ function renderHero() {
       <div class="hero-sub">${esc(settings.serviceArea)}</div>
       <div class="hero-actions">
         <a class="pill-fb" href="${esc(fbUrl)}" target="_blank" rel="noopener noreferrer">📘 看 Facebook 施工實績</a>
-        <span class="pill-user">${userLabel}</span>
+        <span class="pill-user">${getIdentityBadges()}</span>
       </div>
     </header>
   `
@@ -513,14 +562,55 @@ function renderNeedLoginCard(desc) {
       <p class="helper-text" style="margin-bottom:16px;">${esc(desc)}</p>
       ${isLiveMode()
         ? `<button type="button" id="loginCardBtn" class="btn btn-line">以 LINE 一鍵登入</button>`
-        : `<p class="helper-text">請在上方「預覽模式」切換為會員或管理員視角查看功能。</p>`}
+        : `<p class="helper-text">請在上方「預覽模式」切換身份查看功能。</p>`}
     </section>
+  `
+}
+
+function renderReviewArea(b) {
+  if (b.status !== '已完成') return ''
+  if (b.reviewedAt && b.ratingAttitude >= 1) {
+    return `
+      <div class="review-box">
+        <div style="font-weight:700;color:var(--gold-light);font-size:13px;margin-bottom:4px;">✅ 您已完成本次服務評價</div>
+        <div style="font-size:13px;">服務態度：<span style="color:#fbbf24;">${renderStars(b.ratingAttitude)}</span>（${b.ratingAttitude}）</div>
+        <div style="font-size:13px;">施工品質：<span style="color:#fbbf24;">${renderStars(b.ratingQuality)}</span>（${b.ratingQuality}）</div>
+        ${b.reviewComment ? `<div class="helper-text" style="margin-top:4px;color:var(--text);">「${esc(b.reviewComment)}」</div>` : ''}
+      </div>
+    `
+  }
+
+  const draft = state.reviewDrafts[b.id] || { ratingAttitude: 5, ratingQuality: 5, reviewComment: '' }
+  const starButtons = (field, value) =>
+    [1, 2, 3, 4, 5]
+      .map(
+        (n) =>
+          `<button type="button" class="star-btn ${n <= value ? 'active' : ''}" data-star-booking="${esc(b.id)}" data-star-field="${field}" data-star-val="${n}" aria-label="${n} 顆星">★</button>`
+      )
+      .join('')
+
+  return `
+    <div class="review-box">
+      <div style="font-weight:700;color:var(--gold-light);font-size:13px;margin-bottom:8px;">⭐ 為本次洗車服務評分（經營者：${esc(b.operatorName || '晶X5 團隊')}）</div>
+      <div class="star-group">
+        <span>服務態度</span>
+        <div class="star-row">${starButtons('ratingAttitude', draft.ratingAttitude)}</div>
+      </div>
+      <div class="star-group">
+        <span>施工品質</span>
+        <div class="star-row">${starButtons('ratingQuality', draft.ratingQuality)}</div>
+      </div>
+      <div class="field" style="margin-top:8px;">
+        <textarea class="review-comment-input" data-review-comment="${esc(b.id)}" placeholder="歡迎分享本次洗車感受（選填）…">${esc(draft.reviewComment)}</textarea>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm btn-block" style="margin-top:8px;" data-submit-review="${esc(b.id)}">送出評價</button>
+    </div>
   `
 }
 
 function renderHistoryTab() {
   if (!state.me) {
-    return renderNeedLoginCard('登入後即可查看您所有的預約狀態與歷史服務紀錄。')
+    return renderNeedLoginCard('登入後即可查看您所有的預約狀態、負責經營者、歷史服務紀錄並進行評價。')
   }
   const bookings = state.me.bookings || []
   return `
@@ -544,12 +634,84 @@ function renderHistoryTab() {
                   <div>金額：<strong style="color:var(--gold-light);">$${Number(b.amount || 0).toLocaleString()}</strong></div>
                   ${b.customerNote ? `<div>我的備註：${esc(b.customerNote)}</div>` : ''}
                 </div>
-                ${b.serviceNote ? `<div class="service-note-box"><strong>技師服務紀錄：</strong>${esc(b.serviceNote)}</div>` : ''}
+                ${b.operatorName
+                  ? `<div class="operator-pill">🛠️ 負責經營者：${esc(b.operatorName)}${b.acceptedAt ? `（${esc(b.acceptedAt.slice(5, 16))} 接單）` : ''}</div>`
+                  : b.status !== '已取消'
+                    ? `<div class="operator-pending">⏳ 等待經營者接單確認中</div>`
+                    : ''}
+                ${b.serviceNote ? `<div class="service-note-box"><strong>經營者服務紀錄：</strong>${esc(b.serviceNote)}</div>` : ''}
+                ${renderReviewArea(b)}
                 ${b.status === '待確認' ? `<div style="margin-top:10px;text-align:right;"><button type="button" class="btn btn-danger btn-sm" data-cancel-booking="${esc(b.id)}">取消預約</button></div>` : ''}
               </div>
             `
             )
             .join('')}
+    </section>
+  `
+}
+
+function renderOperatorStatsCards(stats = []) {
+  if (!stats || stats.length === 0) {
+    return `<div class="empty-state">尚未設定經營者或尚無評價資料。管理者可於「系統設定 → OPERATOR_LINE_IDS」新增經營者。</div>`
+  }
+  return stats
+    .map(
+      (s, idx) => `
+      <div class="list-item">
+        <div class="list-item-head">
+          <strong>${idx === 0 && s.reviewCount > 0 ? '🏆 ' : '🛠️ '}${esc(s.operatorName)}</strong>
+          <span class="badge">${s.reviewCount > 0 ? `${renderStars(s.avgOverall)} ${s.avgOverall}` : '尚無評分'}</span>
+        </div>
+        <div class="stat-grid">
+          <div class="stat-box">
+            <div class="stat-num">${s.reviewCount > 0 ? s.avgOverall : '-'}</div>
+            <div class="stat-label">綜合均分</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num">${s.reviewCount > 0 ? s.avgAttitude : '-'}</div>
+            <div class="stat-label">服務態度</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num">${s.reviewCount > 0 ? s.avgQuality : '-'}</div>
+            <div class="stat-label">施工品質</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num">${s.completedCount}</div>
+            <div class="stat-label">完工筆數（${s.reviewCount} 評）</div>
+          </div>
+        </div>
+        ${s.recentReviews && s.recentReviews.length > 0
+          ? `<div style="margin-top:8px;">
+              <div class="helper-text" style="margin-bottom:4px;">近期車主評論：</div>
+              ${s.recentReviews
+                .slice(0, 5)
+                .map(
+                  (r) => `
+                  <div class="review-item">
+                    <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-muted);">
+                      <span>${esc(r.customer)} ｜ ${esc(r.date)}</span>
+                      <span style="color:#fbbf24;">態度 ${r.ratingAttitude}★ / 品質 ${r.ratingQuality}★</span>
+                    </div>
+                    ${r.comment ? `<div style="margin-top:4px;">${esc(r.comment)}</div>` : ''}
+                  </div>
+                `
+                )
+                .join('')}
+            </div>`
+          : ''}
+      </div>
+    `
+    )
+    .join('')
+}
+
+function renderRatingsTab() {
+  const stats = (state.bootstrap && state.bootstrap.operatorStats) || []
+  return `
+    <section class="card">
+      <div class="card-title"><span>⭐ 經營者評價統計排行</span></div>
+      <div class="helper-text" style="margin-bottom:12px;">彙整所有已完工訂單之「服務態度」與「施工品質」評分，所有評論皆匿名保護車主隱私。</div>
+      ${renderOperatorStatsCards(stats)}
     </section>
   `
 }
@@ -566,7 +728,7 @@ function renderProfileTab() {
     <section class="card">
       <div class="card-title"><span>會員資料</span></div>
       <div class="field" style="margin-bottom:12px;">
-        <label>我的 LINE_ID（設定管理員時請複製貼到「系統設定!B2」）</label>
+        <label>我的 LINE_ID（設定管理者／經營者時請複製填入「系統設定」）</label>
         <div style="display:flex;gap:8px;">
           <input type="text" value="${esc(state.me.user.userId)}" readonly />
           <button type="button" id="copyLineIdBtn" class="btn btn-secondary btn-sm" style="white-space:nowrap;">複製</button>
@@ -642,7 +804,7 @@ function renderProfileTab() {
 
 function renderMessagesTab() {
   if (!state.me) {
-    return renderNeedLoginCard('登入後即可直接傳訊給管理者詢問車況、改期或報價，並隨時查閱回覆紀錄。')
+    return renderNeedLoginCard('登入後即可直接傳訊詢問車況、改期或報價，並隨時查閱回覆紀錄。')
   }
   const messages = state.me.messages || []
   return `
@@ -654,7 +816,7 @@ function renderMessagesTab() {
           : messages
               .map(
                 (m) => `
-                <div class="bubble ${m.sender === '管理員' ? 'bubble-admin' : 'bubble-member'}">
+                <div class="bubble ${m.sender === '會員' ? 'bubble-member' : 'bubble-admin'}">
                   <div style="font-size:11px;font-weight:700;color:var(--gold-light);margin-bottom:2px;">${esc(m.sender)}</div>
                   <div>${esc(m.content).replace(/\n/g, '<br>')}</div>
                   <div class="bubble-time">${esc(m.createdAt)}</div>
@@ -665,7 +827,7 @@ function renderMessagesTab() {
       </div>
       <form id="messageForm">
         <div class="field">
-          <textarea id="msgContent" placeholder="輸入想給管理者的訊息（例如詢問雨天改期、車況評估）…" required>${esc(state.messageInput)}</textarea>
+          <textarea id="msgContent" placeholder="輸入想詢問的訊息（例如雨天改期、車況評估）…" required>${esc(state.messageInput)}</textarea>
         </div>
         <button type="submit" class="btn btn-primary btn-block" style="margin-top:10px;">傳送訊息</button>
       </form>
@@ -673,15 +835,176 @@ function renderMessagesTab() {
   `
 }
 
-function renderAdminBookingsSubTab() {
+function renderMessagesInbox(messages, targetKey, inputKey, formId, inputId, roleBtnAttr) {
+  const byMember = {}
+  messages.forEach((m) => {
+    if (!byMember[m.lineId]) byMember[m.lineId] = { name: m.name, lineId: m.lineId, items: [], unread: 0 }
+    byMember[m.lineId].items.push(m)
+    if (m.sender === '會員' && m.read !== 'Y') byMember[m.lineId].unread++
+  })
+  const groups = Object.values(byMember)
+  if (groups.length === 0) return `<div class="empty-state">目前沒有任何會員留言。</div>`
+
+  if (!state[targetKey] && groups.length > 0) {
+    state[targetKey] = groups[0].lineId
+  }
+  const activeGroup = byMember[state[targetKey]] || groups[0]
+
+  return `
+    <div class="chip-row" style="margin-bottom:12px;">
+      ${groups
+        .map(
+          (g) =>
+            `<button type="button" class="chip-btn ${activeGroup.lineId === g.lineId ? 'active' : ''}" ${roleBtnAttr}="${esc(g.lineId)}">
+              ${esc(g.name)}${g.unread ? `（未讀 ${g.unread}）` : ''}
+            </button>`
+        )
+        .join('')}
+    </div>
+    <div class="chat-box">
+      ${activeGroup.items
+        .map(
+          (m) => `
+          <div class="bubble ${m.sender === '會員' ? 'bubble-admin' : 'bubble-member'}">
+            <div style="font-size:11px;font-weight:700;color:var(--gold-light);margin-bottom:2px;">${esc(m.sender)}</div>
+            <div>${esc(m.content).replace(/\n/g, '<br>')}</div>
+            <div class="bubble-time">${esc(m.createdAt)}</div>
+          </div>
+        `
+        )
+        .join('')}
+    </div>
+    <form id="${formId}">
+      <div class="field">
+        <textarea id="${inputId}" placeholder="回覆 ${esc(activeGroup.name)}…" required>${esc(state[inputKey])}</textarea>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block" style="margin-top:10px;">送出回覆</button>
+    </form>
+  `
+}
+
+function renderOperatorTab() {
+  if (!state.me || !state.me.isOperator) {
+    return `<section class="card"><div class="empty-state">僅指定經營者可進入接單工作台。</div></section>`
+  }
+  const allBookings = (state.operatorData && state.operatorData.bookings) || []
+  const pool = allBookings.filter((b) => b.status === '待確認' && !b.operatorId)
+  const mine = allBookings.filter((b) => b.operatorId === state.me.user.userId)
+  const messages = (state.operatorData && state.operatorData.messages) || []
+  const unreadCount = messages.filter((m) => m.sender === '會員' && m.read !== 'Y').length
+
+  let bodyHtml = ''
+  if (state.operatorSubTab === 'pool') {
+    bodyHtml =
+      pool.length === 0
+        ? `<div class="empty-state">目前沒有待接單的預約。</div>`
+        : pool
+            .map(
+              (b) => `
+              <div class="list-item">
+                <div class="list-item-head">
+                  <strong>${esc(b.date)} ｜ ${esc(b.slot)}</strong>
+                  <span class="badge badge-status-待確認">待接單</span>
+                </div>
+                <div class="list-meta" style="margin-bottom:10px;">
+                  <div>單號：${esc(b.id)} ｜ 客戶：${esc(b.name)}（${esc(b.phone)}）</div>
+                  <div>地點：${esc(b.location)}</div>
+                  <div>車輛：${esc(b.plate)}（${esc(b.carType)}）</div>
+                  <div>方案：${esc(b.plan)}${b.addons ? ` ＋ ${esc(b.addons)}` : ''}</div>
+                  <div>金額：<strong style="color:var(--gold-light);">$${Number(b.amount || 0).toLocaleString()}</strong></div>
+                  ${b.customerNote ? `<div>客戶備註：${esc(b.customerNote)}</div>` : ''}
+                </div>
+                <button type="button" class="btn btn-primary btn-sm btn-block" data-accept-booking="${esc(b.id)}">✅ 確認接單（由 ${esc(state.me.operatorName)} 負責）</button>
+              </div>
+            `
+            )
+            .join('')
+  } else if (state.operatorSubTab === 'mine') {
+    bodyHtml =
+      mine.length === 0
+        ? `<div class="empty-state">您尚未接下任何訂單，請到「待接單池」接單。</div>`
+        : mine
+            .map(
+              (b) => `
+              <div class="list-item" data-op-booking="${esc(b.id)}">
+                <div class="list-item-head">
+                  <strong>${esc(b.name)}｜${esc(b.phone)}</strong>
+                  <span class="badge badge-status-${esc(b.status)}">${esc(b.status)}</span>
+                </div>
+                <div class="list-meta" style="margin-bottom:8px;">
+                  <div>單號：${esc(b.id)} ｜ 接單：${esc(b.acceptedAt || '-')}</div>
+                  <div>車輛：${esc(b.plate)}（${esc(b.carType)}）</div>
+                  <div>方案：${esc(b.plan)}${b.addons ? ` ＋ ${esc(b.addons)}` : ''}</div>
+                  ${b.customerNote ? `<div>客戶備註：${esc(b.customerNote)}</div>` : ''}
+                </div>
+                <div class="form-grid cols-2">
+                  <div class="field">
+                    <label>狀態</label>
+                    <select class="op-status">
+                      ${OPERATOR_EDITABLE_STATUSES.map((st) => `<option value="${st}" ${b.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>金額</label>
+                    <input type="number" class="op-amount" value="${esc(b.amount)}" />
+                  </div>
+                  <div class="field">
+                    <label>日期</label>
+                    <input type="date" class="op-date" value="${esc(b.date)}" />
+                  </div>
+                  <div class="field">
+                    <label>時段</label>
+                    <input type="text" class="op-slot" value="${esc(b.slot)}" />
+                  </div>
+                  <div class="field" style="grid-column:1 / -1;">
+                    <label>地點</label>
+                    <input type="text" class="op-location" value="${esc(b.location)}" />
+                  </div>
+                  <div class="field" style="grid-column:1 / -1;">
+                    <label>服務紀錄（會員端可見）</label>
+                    <textarea class="op-service-note" placeholder="填入施工狀況、下次維護建議…">${esc(b.serviceNote)}</textarea>
+                  </div>
+                </div>
+                ${b.reviewedAt ? `<div class="service-note-box"><strong>客戶評價：</strong>態度 ${b.ratingAttitude}★ / 品質 ${b.ratingQuality}★ ${b.reviewComment ? `｜「${esc(b.reviewComment)}」` : ''}</div>` : ''}
+                <button type="button" class="btn btn-primary btn-sm btn-block" style="margin-top:8px;" data-save-op-booking="${esc(b.id)}">儲存施工進度與服務紀錄</button>
+              </div>
+            `
+            )
+            .join('')
+  } else {
+    bodyHtml = renderMessagesInbox(messages, 'operatorReplyTarget', 'operatorReplyInput', 'opReplyForm', 'opReplyContent', 'data-op-msg-target')
+  }
+
+  return `
+    <section class="card">
+      <div class="card-title">
+        <span>🛠️ 經營者接單工作台（${esc(state.me.operatorName)}）</span>
+        <span class="helper-text">待接單 ${pool.length} ｜ 我的訂單 ${mine.length}</span>
+      </div>
+      <div class="sub-tabs">
+        <button type="button" class="chip-btn ${state.operatorSubTab === 'pool' ? 'active' : ''}" data-op-subtab="pool">待接單池 (${pool.length})</button>
+        <button type="button" class="chip-btn ${state.operatorSubTab === 'mine' ? 'active' : ''}" data-op-subtab="mine">我的接單 (${mine.length})</button>
+        <button type="button" class="chip-btn ${state.operatorSubTab === 'messages' ? 'active' : ''}" data-op-subtab="messages">會員留言${unreadCount ? ` (${unreadCount})` : ''}</button>
+      </div>
+      ${bodyHtml}
+    </section>
+  `
+}
+
+function renderAdminMonitorSubTab() {
   const bookings = (state.adminData && state.adminData.bookings) || []
+  const stats = (state.adminData && state.adminData.operatorStats) || []
   const filtered =
     state.adminStatusFilter === '全部'
       ? bookings
       : bookings.filter((b) => b.status === state.adminStatusFilter)
 
   return `
-    <div class="chip-row" style="margin-bottom:12px;">
+    <div class="readonly-notice">ℹ️ 權限說明：管理者僅負責後台選項設定與訂單／評價監控，<strong>不可接單或更改施工派工</strong>。如需接單請由指定經營者（<code>OPERATOR_LINE_IDS</code>）登入操作。</div>
+    <h4 style="color:var(--gold-light);margin-bottom:8px;">經營者評價摘要</h4>
+    ${renderOperatorStatsCards(stats)}
+    <h4 style="color:var(--gold-light);margin:14px 0 8px;">所有預約監控（唯讀）</h4>
+    <div class="chip-row" style="margin-bottom:10px;">
       ${['全部', ...BOOKING_STATUSES]
         .map(
           (st) =>
@@ -694,99 +1017,24 @@ function renderAdminBookingsSubTab() {
       : filtered
           .map(
             (b) => `
-            <div class="list-item" data-admin-booking="${esc(b.id)}">
+            <div class="list-item">
               <div class="list-item-head">
-                <strong>${esc(b.name)}｜${esc(b.phone)}</strong>
+                <strong>${esc(b.date)} ｜ ${esc(b.slot)}</strong>
                 <span class="badge badge-status-${esc(b.status)}">${esc(b.status)}</span>
               </div>
-              <div class="list-meta" style="margin-bottom:8px;">
-                <div>單號：${esc(b.id)} ｜ 來源：${esc(b.source || 'direct')}</div>
+              <div class="list-meta">
+                <div>單號：${esc(b.id)} ｜ 客戶：${esc(b.name)}（${esc(b.phone)}）</div>
+                <div>來源：${esc(b.source || 'direct')} ｜ 地點：${esc(b.location)}</div>
                 <div>車輛：${esc(b.plate)}（${esc(b.carType)}）</div>
-                <div>方案：${esc(b.plan)}${b.addons ? ` ＋ ${esc(b.addons)}` : ''}</div>
-                ${b.customerNote ? `<div>客戶備註：${esc(b.customerNote)}</div>` : ''}
+                <div>方案：${esc(b.plan)}${b.addons ? ` ＋ ${esc(b.addons)}` : ''} ｜ <strong>$${Number(b.amount || 0).toLocaleString()}</strong></div>
+                <div>負責經營者：<strong>${esc(b.operatorName || '尚未接單')}</strong>${b.acceptedAt ? `（${esc(b.acceptedAt)}）` : ''}</div>
+                ${b.serviceNote ? `<div>服務紀錄：${esc(b.serviceNote)}</div>` : ''}
+                ${b.reviewedAt ? `<div>客戶評價：<span style="color:#fbbf24;">態度 ${b.ratingAttitude}★ / 品質 ${b.ratingQuality}★</span> ${esc(b.reviewComment)}</div>` : ''}
               </div>
-              <div class="form-grid cols-2">
-                <div class="field">
-                  <label>狀態</label>
-                  <select class="ab-status">
-                    ${BOOKING_STATUSES.map((st) => `<option value="${st}" ${b.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>金額</label>
-                  <input type="number" class="ab-amount" value="${esc(b.amount)}" />
-                </div>
-                <div class="field">
-                  <label>日期</label>
-                  <input type="date" class="ab-date" value="${esc(b.date)}" />
-                </div>
-                <div class="field">
-                  <label>時段</label>
-                  <input type="text" class="ab-slot" value="${esc(b.slot)}" />
-                </div>
-                <div class="field" style="grid-column:1 / -1;">
-                  <label>地點</label>
-                  <input type="text" class="ab-location" value="${esc(b.location)}" />
-                </div>
-                <div class="field" style="grid-column:1 / -1;">
-                  <label>服務紀錄（會員端可見）</label>
-                  <textarea class="ab-service-note" placeholder="填入施工狀況、下次維護建議…">${esc(b.serviceNote)}</textarea>
-                </div>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm btn-block" style="margin-top:8px;" data-save-admin-booking="${esc(b.id)}">儲存此筆預約與服務紀錄</button>
             </div>
           `
           )
           .join('')}
-  `
-}
-
-function renderAdminMessagesSubTab() {
-  const messages = (state.adminData && state.adminData.messages) || []
-  const byMember = {}
-  messages.forEach((m) => {
-    if (!byMember[m.lineId]) byMember[m.lineId] = { name: m.name, lineId: m.lineId, items: [], unread: 0 }
-    byMember[m.lineId].items.push(m)
-    if (m.sender === '會員' && m.read !== 'Y') byMember[m.lineId].unread++
-  })
-  const groups = Object.values(byMember)
-  if (groups.length === 0) return `<div class="empty-state">目前沒有任何會員留言。</div>`
-
-  if (!state.adminReplyTarget && groups.length > 0) {
-    state.adminReplyTarget = groups[0].lineId
-  }
-  const activeGroup = byMember[state.adminReplyTarget] || groups[0]
-
-  return `
-    <div class="chip-row" style="margin-bottom:12px;">
-      ${groups
-        .map(
-          (g) =>
-            `<button type="button" class="chip-btn ${activeGroup.lineId === g.lineId ? 'active' : ''}" data-admin-msg-target="${esc(g.lineId)}">
-              ${esc(g.name)}${g.unread ? `（未讀 ${g.unread}）` : ''}
-            </button>`
-        )
-        .join('')}
-    </div>
-    <div class="chat-box">
-      ${activeGroup.items
-        .map(
-          (m) => `
-          <div class="bubble ${m.sender === '管理員' ? 'bubble-member' : 'bubble-admin'}">
-            <div style="font-size:11px;font-weight:700;color:var(--gold-light);margin-bottom:2px;">${esc(m.sender)}</div>
-            <div>${esc(m.content).replace(/\n/g, '<br>')}</div>
-            <div class="bubble-time">${esc(m.createdAt)}</div>
-          </div>
-        `
-        )
-        .join('')}
-    </div>
-    <form id="adminReplyForm">
-      <div class="field">
-        <textarea id="adminReplyContent" placeholder="回覆 ${esc(activeGroup.name)}…" required>${esc(state.adminReplyInput)}</textarea>
-      </div>
-      <button type="submit" class="btn btn-primary btn-block" style="margin-top:10px;">送出管理員回覆</button>
-    </form>
   `
 }
 
@@ -845,41 +1093,45 @@ function renderAdminOptionsSubTab() {
 
 function renderAdminTab() {
   if (!state.me || !state.me.isAdmin) {
-    return `<section class="card"><div class="empty-state">您目前不是指定管理員。</div></section>`
+    return `<section class="card"><div class="empty-state">您目前不是指定管理者。</div></section>`
   }
   const bookings = (state.adminData && state.adminData.bookings) || []
-  const unreadCount = ((state.adminData && state.adminData.messages) || []).filter(
-    (m) => m.sender === '會員' && m.read !== 'Y'
-  ).length
+  const messages = (state.adminData && state.adminData.messages) || []
+  const unreadCount = messages.filter((m) => m.sender === '會員' && m.read !== 'Y').length
 
   return `
     <section class="card">
       <div class="card-title">
-        <span>👑 管理員後台</span>
+        <span>👑 管理者設定後台</span>
         <span class="helper-text">總預約 ${bookings.length} ｜ 未讀留言 ${unreadCount}</span>
       </div>
       <div class="sub-tabs">
-        <button type="button" class="chip-btn ${state.adminSubTab === 'bookings' ? 'active' : ''}" data-admin-subtab="bookings">預約／服務紀錄</button>
-        <button type="button" class="chip-btn ${state.adminSubTab === 'messages' ? 'active' : ''}" data-admin-subtab="messages">會員留言${unreadCount ? ` (${unreadCount})` : ''}</button>
         <button type="button" class="chip-btn ${state.adminSubTab === 'options' ? 'active' : ''}" data-admin-subtab="options">編輯選項工作表</button>
+        <button type="button" class="chip-btn ${state.adminSubTab === 'monitor' ? 'active' : ''}" data-admin-subtab="monitor">訂單與評價監控</button>
+        <button type="button" class="chip-btn ${state.adminSubTab === 'messages' ? 'active' : ''}" data-admin-subtab="messages">會員留言${unreadCount ? ` (${unreadCount})` : ''}</button>
       </div>
-      ${state.adminSubTab === 'bookings'
-        ? renderAdminBookingsSubTab()
-        : state.adminSubTab === 'messages'
-          ? renderAdminMessagesSubTab()
-          : renderAdminOptionsSubTab()}
+      ${state.adminSubTab === 'options'
+        ? renderAdminOptionsSubTab()
+        : state.adminSubTab === 'monitor'
+          ? renderAdminMonitorSubTab()
+          : renderMessagesInbox(messages, 'adminReplyTarget', 'adminReplyInput', 'adminReplyForm', 'adminReplyContent', 'data-admin-msg-target')}
     </section>
   `
 }
 
 function renderBottomNav() {
+  const isOperator = state.me && state.me.isOperator
   const isAdmin = state.me && state.me.isAdmin
   const items = [
     { id: 'book', icon: '✨', label: '預約' },
     { id: 'history', icon: '📋', label: '紀錄' },
-    { id: 'profile', icon: '🚗', label: '會員/愛車' },
+    { id: 'ratings', icon: '⭐', label: '評價' },
+    { id: 'profile', icon: '🚗', label: '愛車' },
     { id: 'messages', icon: '💬', label: '留言' }
   ]
+  if (isOperator) {
+    items.push({ id: 'operator', icon: '🛠️', label: '接單' })
+  }
   if (isAdmin) {
     items.push({ id: 'admin', icon: '👑', label: '管理' })
   }
@@ -923,8 +1175,10 @@ function render() {
   let content = ''
   if (state.activeTab === 'book') content = renderBookingTab()
   if (state.activeTab === 'history') content = renderHistoryTab()
+  if (state.activeTab === 'ratings') content = renderRatingsTab()
   if (state.activeTab === 'profile') content = renderProfileTab()
   if (state.activeTab === 'messages') content = renderMessagesTab()
+  if (state.activeTab === 'operator') content = renderOperatorTab()
   if (state.activeTab === 'admin') content = renderAdminTab()
 
   app.innerHTML = `
@@ -1083,7 +1337,7 @@ function bindEvents() {
         )
         await refreshAllData()
         state.activeTab = 'history'
-        showToast('預約成功！已同步登記會員與愛車資料')
+        showToast('預約成功！等待經營者接單確認')
       } catch (err) {
         showToast(err.message || '預約失敗', true)
       } finally {
@@ -1103,6 +1357,53 @@ function bindEvents() {
         showToast('已取消預約')
       } catch (err) {
         showToast(err.message || '取消失敗', true)
+      }
+    })
+  })
+
+  // Customer reviews
+  document.querySelectorAll('[data-star-booking]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.starBooking
+      const field = btn.dataset.starField
+      const val = Number(btn.dataset.starVal)
+      if (!state.reviewDrafts[id]) {
+        state.reviewDrafts[id] = { ratingAttitude: 5, ratingQuality: 5, reviewComment: '' }
+      }
+      state.reviewDrafts[id][field] = val
+      render()
+    })
+  })
+  document.querySelectorAll('[data-review-comment]').forEach((el) => {
+    el.addEventListener('input', (e) => {
+      const id = e.target.dataset.reviewComment
+      if (!state.reviewDrafts[id]) {
+        state.reviewDrafts[id] = { ratingAttitude: 5, ratingQuality: 5, reviewComment: '' }
+      }
+      state.reviewDrafts[id].reviewComment = e.target.value
+    })
+  })
+  document.querySelectorAll('[data-submit-review]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.submitReview
+      const draft = state.reviewDrafts[id] || { ratingAttitude: 5, ratingQuality: 5, reviewComment: '' }
+      const errs = validateReviewInput(draft)
+      if (errs.length > 0) {
+        showToast(errs[0], true)
+        return
+      }
+      try {
+        await apiSubmitReview(state.accessToken, {
+          bookingId: id,
+          ratingAttitude: draft.ratingAttitude,
+          ratingQuality: draft.ratingQuality,
+          reviewComment: draft.reviewComment
+        })
+        delete state.reviewDrafts[id]
+        await refreshAllData()
+        showToast('感謝您的評價！統計已即時更新')
+      } catch (err) {
+        showToast(err.message || '送出評價失敗', true)
       }
     })
   })
@@ -1178,14 +1479,78 @@ function bindEvents() {
         await apiSendMessage(state.accessToken, state.messageInput)
         state.messageInput = ''
         await refreshAllData()
-        showToast('訊息已送出，管理員將儘快回覆')
+        showToast('訊息已送出，將由經營者或管理員回覆')
       } catch (err) {
         showToast(err.message || '傳送失敗', true)
       }
     })
   }
 
-  // Admin bindings
+  // Operator bindings
+  document.querySelectorAll('[data-op-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.operatorSubTab = btn.dataset.opSubtab
+      render()
+    })
+  })
+  document.querySelectorAll('[data-accept-booking]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.acceptBooking
+      try {
+        await apiOperatorAcceptBooking(state.accessToken, id)
+        await refreshAllData()
+        state.operatorSubTab = 'mine'
+        showToast('接單成功！已移至「我的接單」並通知客戶顯示您的名字')
+      } catch (err) {
+        showToast(err.message || '接單失敗', true)
+      }
+    })
+  })
+  document.querySelectorAll('[data-save-op-booking]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.saveOpBooking
+      const card = btn.closest('[data-op-booking]')
+      try {
+        await apiOperatorUpdateBooking(state.accessToken, {
+          id,
+          status: card.querySelector('.op-status').value,
+          amount: card.querySelector('.op-amount').value,
+          date: card.querySelector('.op-date').value,
+          slot: card.querySelector('.op-slot').value,
+          location: card.querySelector('.op-location').value,
+          serviceNote: card.querySelector('.op-service-note').value
+        })
+        await refreshAllData()
+        showToast('已更新施工進度與服務紀錄')
+      } catch (err) {
+        showToast(err.message || '更新失敗', true)
+      }
+    })
+  })
+  document.querySelectorAll('[data-op-msg-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.operatorReplyTarget = btn.dataset.opMsgTarget
+      render()
+    })
+  })
+  const opReplyInput = document.getElementById('opReplyContent')
+  if (opReplyInput) opReplyInput.addEventListener('input', (e) => (state.operatorReplyInput = e.target.value))
+  const opReplyForm = document.getElementById('opReplyForm')
+  if (opReplyForm) {
+    opReplyForm.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      try {
+        await apiOperatorReplyMessage(state.accessToken, state.operatorReplyTarget, state.operatorReplyInput)
+        state.operatorReplyInput = ''
+        await refreshAllData()
+        showToast('已回覆會員')
+      } catch (err) {
+        showToast(err.message || '回覆失敗', true)
+      }
+    })
+  }
+
+  // Admin bindings (no accept/edit booking!)
   document.querySelectorAll('[data-admin-subtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.adminSubTab = btn.dataset.adminSubtab
@@ -1197,27 +1562,6 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       state.adminStatusFilter = btn.dataset.adminFilter
       render()
-    })
-  })
-  document.querySelectorAll('[data-save-admin-booking]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.saveAdminBooking
-      const card = btn.closest('[data-admin-booking]')
-      try {
-        await apiAdminUpdateBooking(state.accessToken, {
-          id,
-          status: card.querySelector('.ab-status').value,
-          amount: card.querySelector('.ab-amount').value,
-          date: card.querySelector('.ab-date').value,
-          slot: card.querySelector('.ab-slot').value,
-          location: card.querySelector('.ab-location').value,
-          serviceNote: card.querySelector('.ab-service-note').value
-        })
-        await refreshAllData()
-        showToast('已更新預約與服務紀錄')
-      } catch (err) {
-        showToast(err.message || '更新失敗', true)
-      }
     })
   })
   document.querySelectorAll('[data-admin-msg-target]').forEach((btn) => {

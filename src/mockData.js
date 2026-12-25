@@ -45,11 +45,12 @@ export const INITIAL_MOCK_DATA = {
     facebookUrl: 'https://www.facebook.com/',
     closedDates: [],
     metaPixelId: ''
-  }
+  },
+  operatorStats: []
 }
 
 export const INITIAL_DEMO_STATE = {
-  role: 'member', // 'guest' | 'member' | 'admin'
+  role: 'member', // 'guest' | 'member' | 'operator' | 'admin'
   members: [
     {
       lineId: 'U_DEMO_MEMBER_01',
@@ -68,6 +69,32 @@ export const INITIAL_DEMO_STATE = {
   ],
   bookings: [
     {
+      id: 'S5-DEMO-003',
+      lineId: 'U_DEMO_MEMBER_01',
+      name: '王小明',
+      phone: '0912-345-678',
+      date: '2026-12-30',
+      slot: '下午 1500-1700',
+      location: '佳洋投幣式洗車',
+      plate: 'ABC-1234',
+      carType: '中型轎車／四門房車',
+      plan: '方案A｜精緻深層洗',
+      addons: '',
+      amount: 990,
+      status: '待確認',
+      customerNote: '前保桿蚊蟲較多，麻煩加強',
+      serviceNote: '',
+      source: 'fb_ad',
+      createdAt: '2026-12-25 09:30:00',
+      operatorId: '',
+      operatorName: '',
+      acceptedAt: '',
+      ratingAttitude: 0,
+      ratingQuality: 0,
+      reviewComment: '',
+      reviewedAt: ''
+    },
+    {
       id: 'S5-DEMO-001',
       lineId: 'U_DEMO_MEMBER_01',
       name: '王小明',
@@ -82,9 +109,42 @@ export const INITIAL_DEMO_STATE = {
       amount: 1990,
       status: '已確認',
       customerNote: '希望輪框特別刷洗',
-      serviceNote: '已確認預約，現場見！',
+      serviceNote: '已確認接單，現場見！',
       source: 'fb_ad',
-      createdAt: '2026-12-24 20:00:00'
+      createdAt: '2026-12-24 20:00:00',
+      operatorId: 'U_DEMO_OPERATOR_01',
+      operatorName: '蕭B師傅',
+      acceptedAt: '2026-12-24 20:10:00',
+      ratingAttitude: 0,
+      ratingQuality: 0,
+      reviewComment: '',
+      reviewedAt: ''
+    },
+    {
+      id: 'S5-DEMO-004',
+      lineId: 'U_DEMO_MEMBER_01',
+      name: '王小明',
+      phone: '0912-345-678',
+      date: '2026-12-18',
+      slot: '下午 1300-1500',
+      location: '洗樂園自助洗車（旗艦店）',
+      plate: 'ABC-1234',
+      carType: '中型轎車／四門房車',
+      plan: '方案B｜溫和維護鍍膜',
+      addons: '全車塑料件深度還原養護',
+      amount: 1790,
+      status: '已完成',
+      customerNote: '',
+      serviceNote: '已完成中性清潔與 SONAX CSC 維護鍍膜。',
+      source: 'line_menu',
+      createdAt: '2026-12-15 11:00:00',
+      operatorId: 'U_DEMO_OPERATOR_02',
+      operatorName: '阿明師傅',
+      acceptedAt: '2026-12-15 11:30:00',
+      ratingAttitude: 0,
+      ratingQuality: 0,
+      reviewComment: '',
+      reviewedAt: ''
     },
     {
       id: 'S5-DEMO-002',
@@ -103,7 +163,14 @@ export const INITIAL_DEMO_STATE = {
       customerNote: '排氣管防燙蓋有點白化',
       serviceNote: '已完成中性清洗與 SONAX CSC 維護，建議下次加購塑料件還原。',
       source: 'line_menu',
-      createdAt: '2026-12-08 09:30:00'
+      createdAt: '2026-12-08 09:30:00',
+      operatorId: 'U_DEMO_OPERATOR_01',
+      operatorName: '蕭B師傅',
+      acceptedAt: '2026-12-08 10:00:00',
+      ratingAttitude: 5,
+      ratingQuality: 5,
+      reviewComment: '洗得非常細心，安全帽鍍完像新的一樣，準時又親切！',
+      reviewedAt: '2026-12-10 18:20:00'
     }
   ],
   messages: [
@@ -159,7 +226,8 @@ export const INITIAL_DEMO_STATE = {
       ['SERVICE_AREA', '高雄楠梓／橋頭（免車馬費・已含投幣洗車費）', '服務範圍說明'],
       ['CLOSED_DATES', '', '公休日（YYYY-MM-DD，多日用英文逗號分隔）'],
       ['NOTIFY_EMAIL', '', '新預約與新留言通知 Email（不消耗 LINE 額度）'],
-      ['META_PIXEL_ID', '', 'Meta Pixel ID（FB/IG 廣告轉換追蹤用）']
+      ['META_PIXEL_ID', '', 'Meta Pixel ID（FB/IG 廣告轉換追蹤用）'],
+      ['OPERATOR_LINE_IDS', 'U_DEMO_OPERATOR_01:蕭B師傅,U_DEMO_OPERATOR_02:阿明師傅', '經營者 LINE_ID 清單（格式：LINE_ID 或 LINE_ID:顯示名稱，多位用英文逗號分隔，僅經營者可接單）']
     ]
   }
 }
