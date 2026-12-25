@@ -436,7 +436,7 @@ function renderBookingTab() {
           <div style="display:flex;gap:10px;align-items:flex-start;">
             <input type="checkbox" class="addon-check" value="${addon.code}" ${checked ? 'checked' : ''} />
             <div>
-              <div style="font-weight:700;font-size:14px;">${esc(addon.name)}</div>
+              <div style="font-weight:700;font-size:16px;">${esc(addon.name)}</div>
               <div class="helper-text">${esc(addon.desc)}</div>
             </div>
           </div>
@@ -598,9 +598,9 @@ function renderReviewArea(b) {
   if (b.reviewedAt && b.ratingAttitude >= 1) {
     return `
       <div class="review-box">
-        <div style="font-weight:700;color:var(--gold-light);font-size:13px;margin-bottom:4px;">✅ 您已完成本次服務評價</div>
-        <div style="font-size:13px;">服務態度：<span style="color:#fbbf24;">${renderStars(b.ratingAttitude)}</span>（${b.ratingAttitude}）</div>
-        <div style="font-size:13px;">施工品質：<span style="color:#fbbf24;">${renderStars(b.ratingQuality)}</span>（${b.ratingQuality}）</div>
+        <div style="font-weight:700;color:var(--gold-light);font-size:16px;margin-bottom:6px;">✅ 您已完成本次服務評價</div>
+        <div style="font-size:15px;">服務態度：<span style="color:#fde047;">${renderStars(b.ratingAttitude)}</span>（${b.ratingAttitude}）</div>
+        <div style="font-size:15px;">施工品質：<span style="color:#fde047;">${renderStars(b.ratingQuality)}</span>（${b.ratingQuality}）</div>
         ${b.reviewComment ? `<div class="helper-text" style="margin-top:4px;color:var(--text);">「${esc(b.reviewComment)}」</div>` : ''}
       </div>
     `
@@ -617,7 +617,7 @@ function renderReviewArea(b) {
 
   return `
     <div class="review-box">
-      <div style="font-weight:700;color:var(--gold-light);font-size:13px;margin-bottom:8px;">⭐ 為本次洗車服務評分（經營者：${esc(b.operatorName || '晶X5 團隊')}）</div>
+      <div style="font-weight:700;color:var(--gold-light);font-size:16px;margin-bottom:10px;">⭐ 為本次洗車服務評分（經營者：${esc(b.operatorName || '晶X5 團隊')}）</div>
       <div class="star-group">
         <span>服務態度</span>
         <div class="star-row">${starButtons('ratingAttitude', draft.ratingAttitude)}</div>
@@ -714,9 +714,9 @@ function renderOperatorStatsCards(stats = []) {
                 .map(
                   (r) => `
                   <div class="review-item">
-                    <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-muted);">
+                    <div style="display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--text-muted);flex-wrap:wrap;">
                       <span>${esc(r.customer)} ｜ ${esc(r.date)}</span>
-                      <span style="color:#fbbf24;">態度 ${r.ratingAttitude}★ / 品質 ${r.ratingQuality}★</span>
+                      <span style="color:#fde047;">態度 ${r.ratingAttitude}★ / 品質 ${r.ratingQuality}★</span>
                     </div>
                     ${r.comment ? `<div style="margin-top:4px;">${esc(r.comment)}</div>` : ''}
                   </div>
@@ -843,7 +843,7 @@ function renderMessagesTab() {
               .map(
                 (m) => `
                 <div class="bubble ${m.sender === '會員' ? 'bubble-member' : 'bubble-admin'}">
-                  <div style="font-size:11px;font-weight:700;color:var(--gold-light);margin-bottom:2px;">${esc(m.sender)}</div>
+                  <div style="font-size:14px;font-weight:700;color:var(--gold-light);margin-bottom:3px;">${esc(m.sender)}</div>
                   <div>${esc(m.content).replace(/\n/g, '<br>')}</div>
                   <div class="bubble-time">${esc(m.createdAt)}</div>
                 </div>
@@ -892,7 +892,7 @@ function renderMessagesInbox(messages, targetKey, inputKey, formId, inputId, rol
         .map(
           (m) => `
           <div class="bubble ${m.sender === '會員' ? 'bubble-admin' : 'bubble-member'}">
-            <div style="font-size:11px;font-weight:700;color:var(--gold-light);margin-bottom:2px;">${esc(m.sender)}</div>
+            <div style="font-size:14px;font-weight:700;color:var(--gold-light);margin-bottom:3px;">${esc(m.sender)}</div>
             <div>${esc(m.content).replace(/\n/g, '<br>')}</div>
             <div class="bubble-time">${esc(m.createdAt)}</div>
           </div>
