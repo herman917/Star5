@@ -76,7 +76,7 @@ function buildBootstrapFromDemo(state) {
   const settingsRows = state.optionSheets['系統設定'] || []
 
   const districts = districtsRows
-    .filter((r) => r[0] || r[1])
+    .filter((r) => (r[0] || r[1]) && !(r[0] === '縣市' && (r[1] === '區' || r[1] === '區域')))
     .map((r) => ({ city: r[0] || '', district: r[1] || '', label: `${r[0] || ''}${r[1] || ''}` }))
 
   const locations = locationsRows
@@ -171,7 +171,9 @@ export function triggerLineLogin() {
     } else {
       window.location.href = liffUrl
     }
+    return true
   }
+  return false
 }
 
 export async function sendLineChatSummary(text) {
@@ -204,6 +206,11 @@ export async function apiBootstrap() {
   const res = await fetch(`${CONFIG.GAS_API_URL}?action=bootstrap`, { method: 'GET' })
   const json = await res.json()
   if (!json.ok) throw new Error(json.error || '無法載入價目與地點資料')
+  if (Array.isArray(json.data.districts)) {
+    json.data.districts = json.data.districts.filter(
+      (d) => !(d.city === '縣市' && (d.district === '區' || d.district === '區域'))
+    )
+  }
   return json.data
 }
 

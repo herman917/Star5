@@ -3,7 +3,7 @@
 // GAS_API_URL 留空時會自動進入「Demo 預覽模式」（含可切換訪客／會員／管理員模擬資料）
 
 export const CONFIG = {
-  GAS_API_URL: '',
+  GAS_API_URL: 'https://script.google.com/macros/s/AKfycbxmPgvj3720yiU4EETAwx43lKbpKGX0m8OOTxColUjRmtq0szHP4FUbb8e85JuRDI_a/exec',
   LIFF_ID: '',
   SPREADSHEET_ID: '1Cs6A2KzhsqGpTkfCUYdCfA4o-4KHSmSOO9LQToKgIlM',
   DEFAULT_FACEBOOK_URL: 'https://www.facebook.com/'

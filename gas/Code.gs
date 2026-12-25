@@ -25,7 +25,7 @@ const SHEETS = {
 }
 
 const OPTION_SCHEMAS = {
-  [SHEETS.DISTRICTS]: { hasHeader: false, colCount: 2 },
+  [SHEETS.DISTRICTS]: { hasHeader: true, colCount: 2 },
   [SHEETS.LOCATIONS]: { hasHeader: false, colCount: 2 },
   [SHEETS.PRICES]: { hasHeader: true, colCount: 10 },
   [SHEETS.SLOTS]: { hasHeader: true, colCount: 2 },
@@ -119,7 +119,11 @@ function getAdminIds(settings) {
 }
 
 function getPublicBootstrap() {
-  const districtRows = readRawRows(SHEETS.DISTRICTS).filter((r) => r[0] || r[1])
+  const districtRows = readRawRows(SHEETS.DISTRICTS).filter((r) => {
+    const c = String(r[0] || '').trim()
+    const d = String(r[1] || '').trim()
+    return (c || d) && !(c === '縣市' && (d === '區' || d === '區域'))
+  })
   const districts = districtRows.map((r) => ({
     city: String(r[0] || '').trim(),
     district: String(r[1] || '').trim(),

@@ -54,8 +54,8 @@ describe('時段與公休日判定', () => {
 })
 
 describe('選項工作表 Schema 與 UTM 來源', () => {
-  it('縣市區與預約地點為無標題列，其餘選項表含標題列', () => {
-    expect(OPTION_SHEET_SCHEMAS['選項-縣市區'].hasHeader).toBe(false)
+  it('預約地點為無標題列，其餘選項表含標題列', () => {
+    expect(OPTION_SHEET_SCHEMAS['選項-縣市區'].hasHeader).toBe(true)
     expect(OPTION_SHEET_SCHEMAS['選項-預約地點'].hasHeader).toBe(false)
     expect(OPTION_SHEET_SCHEMAS['選項-車型價目表'].hasHeader).toBe(true)
     expect(OPTION_SHEET_SCHEMAS['選項-預約時段'].hasHeader).toBe(true)

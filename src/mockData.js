@@ -127,7 +127,10 @@ export const INITIAL_DEMO_STATE = {
     }
   ],
   optionSheets: {
-    '選項-縣市區': INITIAL_MOCK_DATA.districts.map((d) => [d.city, d.district]),
+    '選項-縣市區': [
+      ['縣市', '區'],
+      ...INITIAL_MOCK_DATA.districts.map((d) => [d.city, d.district])
+    ],
     '選項-預約地點': INITIAL_MOCK_DATA.locations.map((l) => [l.name, l.address]),
     '選項-車型價目表': [
       ['車型', '類別', '常見代表車款', '方案A_精緻深層洗', '方案B_溫和維護鍍膜', '方案C_全套深層陶瓷鍍膜', '加購_全車塑料件還原', '加購_安全帽清潔鍍膜', '預估工時(A/B/C分)', '備註'],

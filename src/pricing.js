@@ -44,9 +44,9 @@ export const BOOKING_STATUSES = ['待確認', '已確認', '已完成', '已取�
 export const OPTION_SHEET_SCHEMAS = {
   '選項-縣市區': {
     label: '縣市區',
-    hasHeader: false,
-    columns: ['縣市', '區域'],
-    hint: '無標題列，第 1 列即為資料，供會員下拉選單使用'
+    hasHeader: true,
+    columns: ['縣市', '區'],
+    hint: '含標題列，供會員所在縣市區下拉選單使用'
   },
   '選項-預約地點': {
     label: '預約地點',

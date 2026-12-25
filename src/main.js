@@ -204,7 +204,16 @@ async function boot() {
 }
 
 function renderDemoBanner() {
-  if (isLiveMode()) return ''
+  if (isLiveMode()) {
+    if (!isLiffConfigured()) {
+      return `
+        <div class="demo-banner">
+          <span>✅ 已連線 Google 試算表即時資料；待填入 LINE <code>LIFF_ID</code> 後即可啟用 LINE 會員登入與送出預約</span>
+        </div>
+      `
+    }
+    return ''
+  }
   const role = getDemoRole()
   return `
     <div class="demo-banner">
@@ -884,12 +893,18 @@ function bindEvents() {
   if (loginBtn) {
     loginBtn.addEventListener('click', () => {
       saveBookingDraft(state.bookingForm)
-      triggerLineLogin()
+      if (!triggerLineLogin()) {
+        showToast('尚未設定 LINE LIFF_ID，請先建立 LIFF 並貼上 LIFF ID', true)
+      }
     })
   }
   const loginCardBtn = document.getElementById('loginCardBtn')
   if (loginCardBtn) {
-    loginCardBtn.addEventListener('click', () => triggerLineLogin())
+    loginCardBtn.addEventListener('click', () => {
+      if (!triggerLineLogin()) {
+        showToast('尚未設定 LINE LIFF_ID，請先建立 LIFF 並貼上 LIFF ID', true)
+      }
+    })
   }
 
   // Booking form bindings
