@@ -2,7 +2,7 @@ import { CONFIG, isLiveMode, isLiffConfigured } from './config.js'
 import { INITIAL_MOCK_DATA, INITIAL_DEMO_STATE } from './mockData.js'
 import { calculatePrice, extractTrafficSource } from './pricing.js'
 
-const DEMO_STORAGE_KEY = 'star5_demo_state_v1'
+const DEMO_STORAGE_KEY = 'star5_demo_state_v2'
 const DRAFT_STORAGE_KEY = 'star5_booking_draft_v1'
 const SOURCE_STORAGE_KEY = 'star5_traffic_source_v1'
 
@@ -213,7 +213,7 @@ export async function apiGetMe(accessToken) {
     if (state.role === 'guest') return null
     const isAdmin = state.role === 'admin'
     const user = isAdmin
-      ? { userId: 'U_DEMO_ADMIN_01', displayName: '蕭B（管理員預覽）', pictureUrl: '' }
+      ? { userId: 'U_DEMO_ADMIN_01', displayName: '晶X5（管理員預覽）', pictureUrl: '' }
       : { userId: 'U_DEMO_MEMBER_01', displayName: '王小明', pictureUrl: '' }
     const member = state.members.find((m) => m.lineId === user.userId)
     return {

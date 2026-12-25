@@ -212,7 +212,7 @@ function renderDemoBanner() {
       <div style="display:flex;gap:6px;align-items:center;">
         <select id="demoRoleSelect" aria-label="切換預覽身份">
           <option value="member" ${role === 'member' ? 'selected' : ''}>會員視角（王小明）</option>
-          <option value="admin" ${role === 'admin' ? 'selected' : ''}>管理員視角（蕭B）</option>
+          <option value="admin" ${role === 'admin' ? 'selected' : ''}>管理員視角（晶X5）</option>
           <option value="guest" ${role === 'guest' ? 'selected' : ''}>陌生訪客（廣告落地）</option>
         </select>
         <button id="demoResetBtn" type="button">重置</button>
@@ -229,7 +229,7 @@ function renderHero() {
     : '訪客預覽中'
   return `
     <header class="hero">
-      <div class="hero-brand">XIAOB DETAILING • STAR5</div>
+      <div class="hero-brand">STAR5 • DETAILING</div>
       <h1>${esc(settings.shopName)}</h1>
       <div class="hero-sub">${esc(settings.serviceArea)}</div>
       <div class="hero-actions">
@@ -831,7 +831,7 @@ function renderBottomNav() {
 function render() {
   const app = document.getElementById('app')
   if (state.loading) {
-    app.innerHTML = `<div class="loading-box">正在載入「蕭B預約到點鍍膜」資料…</div>`
+    app.innerHTML = `<div class="loading-box">正在載入「晶X5 預約到點鍍膜」資料…</div>`
     return
   }
 

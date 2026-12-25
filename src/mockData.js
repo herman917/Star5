@@ -40,7 +40,7 @@ export const INITIAL_MOCK_DATA = {
     { period: '下午', timeRange: '1500-1700', key: '下午 1500-1700' }
   ],
   publicSettings: {
-    shopName: '蕭B預約到點鍍膜',
+    shopName: '晶X5 預約到點鍍膜',
     serviceArea: '高雄楠梓／橋頭（免車馬費・已含投幣洗車費）',
     facebookUrl: 'https://www.facebook.com/',
     closedDates: [],
@@ -152,7 +152,7 @@ export const INITIAL_DEMO_STATE = {
       ['設定鍵', '設定值', '說明'],
       ['ADMIN_LINE_IDS', 'U_DEMO_ADMIN_01', '管理員 LINE_ID 清單（多位用英文逗號分隔）'],
       ['FACEBOOK_URL', 'https://www.facebook.com/', '施工實績 Facebook 粉專或相簿網址'],
-      ['SHOP_NAME', '蕭B預約到點鍍膜', '品牌名稱'],
+      ['SHOP_NAME', '晶X5 預約到點鍍膜', '品牌名稱'],
       ['SERVICE_AREA', '高雄楠梓／橋頭（免車馬費・已含投幣洗車費）', '服務範圍說明'],
       ['CLOSED_DATES', '', '公休日（YYYY-MM-DD，多日用英文逗號分隔）'],
       ['NOTIFY_EMAIL', '', '新預約與新留言通知 Email（不消耗 LINE 額度）'],

@@ -1,5 +1,5 @@
 /**
- * 蕭B預約到點鍍膜（Star5）Google Apps Script 後端 API
+ * 晶X5 預約到點鍍膜（Star5）Google Apps Script 後端 API
  * 綁定試算表：1Cs6A2KzhsqGpTkfCUYdCfA4o-4KHSmSOO9LQToKgIlM
  *
  * 部署方式：
@@ -183,7 +183,7 @@ function getPublicBootstrap() {
     slots,
     bookedSlotKeys: Array.from(new Set(bookedSlotKeys)),
     publicSettings: {
-      shopName: settings.SHOP_NAME || '蕭B預約到點鍍膜',
+      shopName: settings.SHOP_NAME || '晶X5 預約到點鍍膜',
       serviceArea: settings.SERVICE_AREA || '高雄楠梓／橋頭（免車馬費・已含投幣洗車費）',
       facebookUrl: settings.FACEBOOK_URL || 'https://www.facebook.com/',
       closedDates,

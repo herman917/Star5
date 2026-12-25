@@ -1,4 +1,4 @@
-# Star5｜蕭B預約到點鍍膜 線上預約與會員系統
+# Star5｜晶X5 預約到點鍍膜 線上預約與會員系統
 
 免費版 **LINE LIFF + Google Apps Script (GAS) + Google Sheets + GitHub Pages** 全端架構，月費 $0，支援陌生廣告導流免登入預覽、一鍵 LINE 預約自動註冊會員、一人多車管理、留言紀錄與管理員後台。
 
