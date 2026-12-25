@@ -379,9 +379,8 @@ function renderHero() {
     <header class="hero">
       <div class="hero-brand">STAR5 • DETAILING</div>
       <h1>${esc(settings.shopName)}</h1>
-      <div class="hero-sub">${esc(settings.serviceArea)}</div>
       <div class="hero-actions">
-        <a class="pill-fb" href="${esc(fbUrl)}" target="_blank" rel="noopener noreferrer">📘 看 Facebook 施工實績</a>
+        <a class="pill-fb" href="${esc(fbUrl)}" target="_blank" rel="noopener noreferrer">📘 實績</a>
         <span class="pill-user">${getIdentityBadges()}</span>
       </div>
     </header>
